@@ -57,10 +57,10 @@ async function api(path, body, raw) {
 function go(to) { if (location.hash === to) route(); else location.hash = to; }
 async function refresh() { C = await api('me'); drawNav(); }
 function drawNav() {
-  const a = (to, name, n) => h('a', { href: to, 'aria-current': (to === '#/' ? ['', '#/'].includes(location.hash) : location.hash.startsWith(to)) ? 'page' : null }, name, n ? h('span.n', { 'aria-label': T('새 메시지 {0}개', n) }, n) : null);
+  const a = (to, name, n) => h('a', { href: to, 'aria-current': (to === '#/' ? ['', '#/'].includes(location.hash) : location.hash.startsWith(to === '#/doctors' ? '#/doctor' : to)) ? 'page' : null }, name, n ? h('span.n', { 'aria-label': T('새 메시지 {0}개', n) }, n) : null);
   const ban = C && C.me && C.me.ban;
   notice.replaceChildren(...(ban ? [h('section.line', { 'aria-label': T('이용 정지 안내') }, h('strong', null, T('이용이 정지되었습니다 ({0})', until(ban))), h('p.pre', null, T('이유: {0}', ban.reason)), h('p.sub', null, T('둘러보기, 내 정보 내려받기, 탈퇴는 할 수 있습니다.')), h('a', { href: '#/appeal', style: 'display:inline-block;padding:10px 0' }, T('이의 제기하기')))] : []));
-  nav.replaceChildren(...[a('#/', T('둘러보기')), a('#/post', T('글쓰기')), a('#/chats', T('채팅'), C && C.unread), a('#/mine', T('내 거래')), C && C.me && C.me.admin ? a('#/admin', T('운영'), C.todo) : null, C && C.me ? a('#/account', T('계정')) : a('#/login', T('로그인'))].filter(Boolean));
+  nav.replaceChildren(...[a('#/', T('둘러보기')), a('#/post', T('글쓰기')), a('#/chats', T('채팅'), C && C.unread), a('#/mine', T('내 거래')), a('#/doctors', T('의사')), C && C.me && C.me.admin ? a('#/admin', T('운영'), C.todo) : null, C && C.me ? a('#/account', T('계정')) : a('#/login', T('로그인'))].filter(Boolean));
 }
 function show(title, wide, ...kids) {
   const t = h('h1', { tabIndex: -1 }, title);
@@ -358,7 +358,7 @@ async function vAccount(g) {
   const draw = () => list.replaceChildren(...(bl.users.length ? bl.users.map((u) => { const x = h('button.btn', { type: 'button' }, T('차단 풀기')); x.onclick = busy(x, e2, async () => { await api('users/' + u.id + '/block', { on: false }); bl.users = bl.users.filter((y) => y !== u); draw(); }); return h('div.between', { style: 'padding:6px 0' }, u.name, x); }) : [h('p.sub', null, T('차단한 회원이 없습니다.'))]));
   draw();
   show(T('계정'), false, h('p.sub', null, T('로그인 이메일: {0}', C.me.email)), form, h('section', null, h('h2', null, T('차단한 회원')), list), sent.reports.length ? h('section', null, h('h2', null, T('내가 보낸 신고와 이의')), h('ul.cards', null, sent.reports.map((r) => h('li', { style: 'padding:10px 0;border-bottom:1px solid var(--line)' }, h('div.between', null, h('span', null, T(r.reason)), h('span.tag', null, r.done ? T('확인 완료') : T('확인 중'))), h('p.sub', null, (r.title ? r.title + ', ' : '') + ago(r.at)), r.answer ? h('p.pre', null, T('답변: {0}', r.answer)) : null)))) : null, h('section.col', null, h('h2', { style: 'margin:0' }, T('내 정보')), h('div.row', null, h('a.btn', { href: '/api/export', download: 'my-data.json' }, T('내 정보 내려받기')), out)),
-    h('section.line.col', null, h('h2', { style: 'margin:0' }, T('탈퇴')), h('p.sub', null, T('올린 물건과 사진, 이메일과 이름이 바로 지워지고 되돌릴 수 없습니다. 이미 보낸 메시지와 후기는 이름 없이 남습니다.')), h('div', null, twice(T('탈퇴하기'), T('한 번 더 누르면 탈퇴합니다'), async () => { await api('leave', {}); await refresh(); show(T('탈퇴했습니다'), false, h('p', null, T('가입하지 않아도 물건은 계속 볼 수 있습니다.')), h('a.btn.main', { href: '#/' }, T('목록으로 가기'))); }, e2))), e2);
+    h('section.line.col', null, h('h2', { style: 'margin:0' }, T('탈퇴')), h('p.sub', null, T('올린 물건과 사진, 이메일과 이름이 바로 지워지고 되돌릴 수 없습니다. 이미 보낸 메시지와 거래 후기는 이름 없이 남고, 의사 후기는 모두 지워집니다.')), h('div', null, twice(T('탈퇴하기'), T('한 번 더 누르면 탈퇴합니다'), async () => { await api('leave', {}); await refresh(); show(T('탈퇴했습니다'), false, h('p', null, T('가입하지 않아도 물건은 계속 볼 수 있습니다.')), h('a.btn.main', { href: '#/' }, T('목록으로 가기'))); }, e2))), e2);
 }
 
 function vAppeal(g, kind, id) {
@@ -368,8 +368,137 @@ function vAppeal(g, kind, id) {
   show(T('이의 제기'), false, form);
 }
 
+// 다녀온 의사. 후기는 정해진 항목에서 고르고, 누가 썼는지는 어디에도 보이지 않습니다.
+const FD = { spec: '', area: '', talk: '' };
+const SEARCH = 'https://martinhsohn-hash.github.io/Paris_Doctor/';
+const out = (href, text, cls) => h('a' + (cls || ''), { href, target: '_blank', rel: 'noopener noreferrer' }, text);
+const half = (w) => { const [y, n] = w.split('-'); return w === '0' ? T('그보다 전') : n === '1' ? T('{0}년 상반기', y) : T('{0}년 하반기', y); };
+const range = (f) => (f[0] === f[1] ? cash(f[0]) : cash(f[0]) + ' ~ ' + cash(f[1]));
+const cash = (c) => (c ? money(c) : '0 €');
+const docFacts = (d) => [h('span.sub', { style: 'display:block' }, [T(d.spec), T(d.area), d.sector === C.doc.sectors[4] ? null : T(d.sector)].filter(Boolean).join(', ')),
+  h('span', { style: 'display:block' }, d.visits ? T('다녀온 사람 {0}명, 다시 가겠다 {1}명', d.visits, d.yes) : T('다녀온 사람은 아직 없고, 예약 페이지만 확인됨')),
+  d.talks.length ? h('span', { style: 'display:block' }, T('진료 언어: {0}', d.talks.map((x) => T(x)).join(', '))) : null,
+  d.fee ? h('span', { style: 'display:block' }, d.paid ? T('첫 진료에 낸 돈: {0}', range(d.fee)) : T('페이지에 적힌 금액: {0}', range(d.fee))) : null];
+async function vDocs(g) {
+  const list = h('ul.cards'), note = h('p.sub', { role: 'status' }), none = h('div.box.col', { hidden: true });
+  let turn = 0;
+  const load = async () => {
+    const t = ++turn, p = new URLSearchParams(Object.entries(FD).filter((x) => x[1]));
+    try {
+      const d = await api('doctors?' + p);
+      if (t !== turn || g !== gen) return;
+      note.textContent = d.doctors.length ? T('{0}명. 다시 가겠다는 사람이 많은 순서입니다.', d.doctors.length) : '';
+      none.hidden = !!d.doctors.length;
+      none.replaceChildren(h('p', null, d.all ? T('이 조건으로 등록된 의사가 아직 없습니다.') : T('아직 등록된 의사가 없습니다. 다녀온 의사를 처음으로 알려 주세요.')));
+      list.replaceChildren(...d.doctors.map((x) => h('li', null, h('a.card', { href: '#/doctor/' + x.id }, h('span', null, h('strong', null, x.name), docFacts(x))))));
+    } catch (e) { if (t === turn) note.textContent = e.message; }
+  };
+  const sel = (k, label, all, opts) => field(label, select([['', all], ...opts], FD[k], { onchange: (e) => { FD[k] = e.target.value; load(); } }));
+  show(T('한국인과 일본인이 다녀온 의사'), false, h('p.sub', null, T('회원이 직접 확인한 닥터립 예약 페이지로 바로 갑니다. 후기는 이름 없이 보입니다.')),
+    sel('spec', T('진료 과목'), T('모든 과'), C.doc.specs), h('div.two', null, sel('area', T('동네'), T('모든 동네'), C.areas), sel('talk', T('진료 언어'), T('모든 언어'), C.doc.talks)),
+    h('a.btn.main', { href: '#/doctor/new' }, T('의사 등록하고 후기 쓰기')), note, list, none, h('p.sub', null, T('찾는 의사가 없나요?'), ' ', out(SEARCH, T('조건을 골라 닥터립에서 찾기'))));
+  await load();
+}
+// 후기 한 개. 쓰는 화면의 미리보기에도 같은 모양을 씁니다.
+function visitBox(v) {
+  const bad = v.kind === 'visit' ? v.points.filter((x) => C.doc.bad.includes(x)) : [], good = v.kind === 'visit' ? v.points.filter((x) => !bad.includes(x)) : [];
+  const line = (k, x) => (x ? h('p', null, h('span.sub', null, k + ': '), x) : null);
+  if (v.kind === 'page') return [h('strong', null, T('예약 페이지만 확인')), line(T('적힌 금액'), v.fee == null ? '' : cash(v.fee)), line(T('새 환자'), v.newp && T(v.newp))];
+  return [h('div.between', null, h('strong', null, v.again === C.doc.again[0] ? T('다시 가겠어요') : v.again === C.doc.again[2] ? T('다시 가지 않겠어요') : v.again ? T('다시 갈지 모르겠어요') : T('다녀왔어요')), v.when ? h('span.sub', null, half(v.when)) : null),
+    line(T('방문'), [v.type && T(v.type), v.fee == null ? '' : T('{0} 냄', cash(v.fee))].filter(Boolean).join(', ')), line(T('진료 언어'), v.talks.map((x) => T(x)).join(', ')), line(T('예약까지'), v.wait && T(v.wait)),
+    line(T('좋았던 점'), good.map((x) => T(x)).join(', ')), line(T('알아 둘 점'), bad.map((x) => T(x)).join(', ')), v.text ? h('p.pre', null, v.text) : null];
+}
+async function vDoc(g, id) {
+  const d = await api('doctors/' + id);
+  if (g !== gen) return;
+  const err = errBox(), mine = (k) => d.list.some((v) => v.mine && v.kind === k);
+  const row = (v) => h('li', { style: 'padding:14px 0;border-bottom:1px solid var(--line)' }, h('div.col', { style: 'gap:4px' }, v.mine ? h('span', null, h('span.tag', null, T('내가 쓴 글'))) : null, visitBox(v)),
+    v.hidden != null ? h('div.line.warn', { style: 'margin-top:10px' }, h('strong', null, T('운영자가 이 글을 숨겼습니다')), h('p.pre', null, T('이유: {0}', v.hidden))) : null,
+    h('div.row', { style: 'margin-top:8px' }, !v.mine ? h('a', { href: '#/doctor/' + id + '/note/' + v.id, style: 'padding:10px 0;font-size:14px' }, T('후기 신고하기')) : [v.hidden == null ? h('a.btn', { href: '#/doctor/' + id + '/' + v.kind }, T('고치기')) : h('a.btn', { href: '#/doctor/' + id + '/note/' + v.id }, T('이의 제기하기')),
+      twice(T('지우기'), T('한 번 더 누르면 지웁니다'), async () => { const r = await api('visits/' + v.id + '/delete', {}); toast(T('지웠습니다.')); go(r.left ? '#/doctor/' + id : '#/doctors'); }, err)]));
+  show(d.name, false, h('div', null, docFacts(d)), out(d.url, T('닥터립 예약 페이지 열기'), '.btn.main'), h('p.sub', null, T('예약하기 전에 이름과 주소, 진료비를 다시 확인하세요. 후기는 개인의 경험이며 의학적 평가가 아닙니다.')),
+    h('div.row', null, mine('visit') ? null : h('a.btn', { href: '#/doctor/' + id + '/visit' }, T('다녀온 후기 쓰기')), mine('page') || mine('visit') ? null : h('a.btn', { href: '#/doctor/' + id + '/page' }, T('예약 페이지만 확인했어요'))), err,
+    h('section', null, h('h2', null, T('후기 {0}개', d.list.length)), h('ul.cards', null, d.list.map(row))), h('a', { href: '#/doctor/' + id + '/note', style: 'padding:10px 0;align-self:flex-start' }, T('정보가 틀렸나요?')));
+}
+let docSeq = 0;
+// 고르기식 후기. 고를 때마다 아래 미리보기가 바뀝니다.
+function visitForm(kind, old) {
+  const D = C.doc, v = old || {}, n = ++docSeq, see = h('div.box.col', { style: 'gap:4px', 'aria-live': 'polite' });
+  const one = (key, label, opts, name) => { const el = h('fieldset', null, h('legend', null, label), h('div.picks', null, opts.map((o) => h('label.ck', null, h('input', { type: 'radio', name: key + n, value: o, checked: v[key] === o }), name ? name(o) : T(o))))); el.get = () => (el.querySelector('input:checked') || { value: '' }).value; return el; };
+  const some = (key, label, opts) => { const el = h('fieldset', null, h('legend', null, label), h('div.picks', null, opts.map((o) => h('label.ck', null, h('input', { type: 'checkbox', value: o, checked: (v[key] || []).includes(o) }), T(o))))); el.get = () => [...el.querySelectorAll('input:checked')].map((x) => x.value); return el; };
+  const fee = h('input', { inputMode: 'decimal', maxLength: 10, placeholder: T('예: 60'), value: v.fee == null ? '' : String(v.fee / 100) });
+  let parts, get, agree = null;
+  if (kind === 'page') {
+    const newp = one('newp', T('새 환자를 받는다고 적혀 있나요?'), D.newp);
+    parts = [field(T('페이지에 적힌 첫 진료 금액 (€, 없으면 비워 두세요)'), fee), newp]; get = () => ({ kind, fee: fee.value, newp: newp.get() });
+  } else {
+    const type = one('type', T('1. 어떤 방문이었나요?'), D.types), when = one('when', T('2. 언제 다녀왔나요?'), D.halves, half), talks = some('talks', T('3. 어떤 말로 진료받았나요? (여러 개 가능)'), D.talks), wait = one('wait', T('4. 예약까지 얼마나 걸렸나요?'), D.waits);
+    const good = some('points', T('6. 좋았던 점 (여러 개 가능)'), D.good), bad = some('points', T('7. 알아 둘 점 (여러 개 가능)'), D.bad), again = one('again', T('8. 다시 가겠어요?'), D.again);
+    const t = h('textarea', { rows: 3, maxLength: 200, value: v.text || '' });
+    // 누르면 문장 틀이 들어가고 빈칸만 채우면 됩니다.
+    const tpl = [T('예약할 때 고른 항목: ___'), T('접수 방법: ___'), T('가져간 것: ___'), T('찾아가는 길: ___')];
+    const chips = h('div.row', null, tpl.map((x) => h('button.btn', { type: 'button', onclick: () => { const s = (t.value && !t.value.endsWith('\n') ? t.value + '\n' : t.value) + x; if (s.length > 200) return toast(T('한마디는 200자까지 쓸 수 있습니다.')); t.value = s; const k = s.lastIndexOf('___'); t.focus(); t.setSelectionRange(k, k + 3); draw(); } }, x)));
+    agree = check(T('건강과 관련된 정보가 될 수 있다는 것을 알고, 이름 없이 공개하는 데 동의합니다. 언제든 지울 수 있습니다.'), false);
+    parts = [type, when, talks, wait, field(T('5. 실제로 낸 돈 (€, 선택)'), fee, T('보험에서 돌려받기 전에 진료실에서 낸 금액입니다.')), good, bad, again,
+      h('div.col', { style: 'gap:8px' }, field(T('9. 한마디 (선택)'), t, T('병명, 증상, 약 이름, 본인이나 가족의 이름은 쓰지 마세요.')), h('p.sub', null, T('문장 틀을 누르고 빈칸을 채워도 됩니다.')), chips)];
+    get = () => ({ kind, fee: fee.value, type: type.get(), when: when.get(), talks: talks.get(), wait: wait.get(), points: [...good.get(), ...bad.get()], again: again.get(), text: t.value });
+  }
+  const el = h('div.col', { style: 'gap:20px' }, parts, h('section', null, h('h2', null, T('이렇게 보입니다')), see), agree);
+  const draw = () => { const x = get(), f = /^\d{1,6}([.,]\d{1,2})?$/.test(x.fee.trim()) ? Math.round(+x.fee.trim().replace(',', '.') * 100) : null; see.replaceChildren(...visitBox({ ...x, fee: f }).flat(9).filter(Boolean)); };
+  el.addEventListener('input', draw); draw();
+  return { el, get: () => { const x = get(); if (/___/.test(x.text || '')) throw new Error(T('문장의 빈칸(___)을 채우거나 지워 주세요.')); return { ...x, agree: !!(agree && agree.input.checked) }; } };
+}
+async function vVisit(g, id, kind) {
+  const d = await api('doctors/' + id);
+  if (g !== gen) return;
+  const err = errBox(), b = h('button.btn.main.grow', { type: 'submit' }, T('저장하기')), v = visitForm(kind, d.list.find((x) => x.mine && x.kind === kind));
+  const form = h('form.col', { noValidate: true }, v.el, err, h('div.act', null, b));
+  form.onsubmit = busy(b, err, async () => { await api('doctors/' + id + '/visit', v.get()); toast(T('저장했습니다.')); go('#/doctor/' + id); });
+  show(kind === 'page' ? T('예약 페이지 확인') : T('다녀온 후기'), false, h('p', null, d.name, h('br'), h('span.sub', null, T(d.spec) + ', ' + T(d.area))), form);
+}
+function vDocNew(g) {
+  const err = errBox(), b = h('button.btn.main', { type: 'submit' }, T('다음')), url = h('textarea', { rows: 3, maxLength: 3000, placeholder: 'https://www.doctolib.fr/...' });
+  const form = h('form.col', { noValidate: true }, field(T('닥터립 의사 페이지의 주소'), url, T('의사 페이지에서 공유나 주소 복사를 눌러 붙여 넣으세요. 앞뒤에 다른 글이 있어도 됩니다.')), err, b);
+  form.onsubmit = busy(b, err, async () => { const r = await api('doctors/find', { url: url.value }); if (g !== gen) return; if (r.id) { toast(T('이미 등록된 의사입니다. 후기를 더해 주세요.')); go('#/doctor/' + r.id); } else step2(r); });
+  show(T('의사 등록하기'), false, form, h('p.sub', null, T('주소를 모르면 먼저 의사를 찾으세요.'), ' ', out(SEARCH, T('조건을 골라 닥터립에서 찾기'))));
+  function step2(r) {
+    const e2 = errBox(), b2 = h('button.btn.main.grow', { type: 'submit' }, T('등록하기')), name = h('input', { value: r.name, maxLength: 80 }), pickOne = [['', T('고르기')]];
+    const spec = select([...pickOne, ...C.doc.specs], r.spec), area = select([...pickOne, ...C.areas], ''), sector = select(C.doc.sectors, C.doc.sectors[4]), seen = check(T('이 페이지를 열어 의사 이름이 맞는지 확인했습니다.'), false), slot = h('div');
+    let v, kind = 'visit';
+    const tabs = h('div.row', { role: 'group', 'aria-label': T('직접 다녀왔나요?') });
+    const draw = () => { v = visitForm(kind); slot.replaceChildren(v.el); tabs.replaceChildren(...[['visit', T('네, 다녀왔어요')], ['page', T('아니요, 페이지만 봤어요')]].map(([k, t], i) => h('button.btn', { type: 'button', 'aria-pressed': String(k === kind), onclick: () => { if (k === kind) return; kind = k; draw(); tabs.children[i].focus(); } }, t))); };
+    draw();
+    const f2 = h('form.col', { noValidate: true, style: 'gap:20px' }, h('p', null, out(r.url, T('이 예약 페이지 열어 보기'))), seen, field(T('의사 이름'), name, T('주소에서 가져왔습니다. 페이지와 다르면 고쳐 주세요.')), h('div.two', null, field(T('진료 과목'), spec), field(T('동네'), area)), field(T('섹터 (페이지의 Conventionné 칸)'), sector),
+      h('div.col', { style: 'gap:8px' }, h('h2', { style: 'margin:0' }, T('직접 다녀왔나요?')), tabs), slot, e2, h('div.act', null, b2));
+    f2.onsubmit = busy(b2, e2, async () => { const x = await api('doctors', { url: r.url, name: name.value, spec: spec.value, area: area.value, sector: sector.value, seen: seen.input.checked, ...v.get() }); toast(T('의사를 등록했습니다.')); go('#/doctor/' + x.id); });
+    show(T('의사 확인하기'), false, f2);
+  }
+}
+async function vDocNote(g, id, vid) {
+  const d = await api('doctors/' + id), v = vid && d.list.find((x) => x.id === vid);
+  if (g !== gen) return;
+  const appeal = v && v.mine, err = errBox(), b = h('button.btn.main.grow', { type: 'submit' }, T('보내기')), more = h('textarea', { rows: 4, maxLength: 1000 });
+  const form = h('form.col', null, h('p', null, d.name), v ? h('div.box.col', { style: 'gap:4px' }, visitBox(v)) : null, appeal ? null : h('fieldset', null, h('legend', null, T('어떤 문제인가요?')), C.doc.reasons.map((r, k) => h('label.ck', null, h('input', { type: 'radio', name: 'why', value: r, checked: !k }), T(r)))),
+    field(T('자세한 내용'), more, T('병명 같은 건강 정보는 쓰지 마세요.')), err, h('div.act', null, b));
+  form.onsubmit = busy(b, err, async () => { await api('doctors/' + id + '/note', { visit: vid, reason: appeal ? undefined : form.elements.why.value, text: more.value }); toast(T('운영자에게 보냈습니다.')); go('#/doctor/' + id); });
+  show(appeal ? T('이의 제기') : v ? T('후기 신고하기') : T('정보 고치기 요청'), false, form);
+}
+
 // 운영자
-const admTabs = (on) => h('div.chips', null, [['#/admin', '처리할 신고'], ['#/admin/done', '처리한 신고'], ['#/admin/users', '회원'], ['#/admin/log', '기록']].map(([to, n]) => h('a.btn', { href: to, 'aria-current': to === on ? 'page' : null }, n)));
+async function aDocs(g) {
+  const d = await api('admin/doctors');
+  if (g !== gen) return;
+  const err = errBox();
+  const row = (n) => {
+    const acts = [['none', '조치하지 않음'], ...(n.visit ? [n.visit.hidden ? ['undo', '후기를 다시 보이게 하기'] : ['visit', '이 후기 숨기기']] : []), ...(n.gone ? [] : [['doctor', '이 의사를 목록에서 숨기기']])];
+    const act = select(acts, 'none'), why = h('input', { maxLength: 500 }), b = h('button.btn', { type: 'button' }, '처리하기');
+    b.onclick = busy(b, err, async () => { await api('admin/docnotes/' + n.id, { do: act.value, reason: why.value }); await refresh(); toast('처리했습니다.'); route(); });
+    return li(h('div.col', null, h('strong', null, n.reason), h('p', null, out(n.url, n.name), h('span.sub', null, ', ' + ago(n.at))), n.text ? h('p.pre', null, n.text) : null, n.visit ? h('div.box.col', { style: 'gap:4px' }, visitBox(n.visit)) : null, field('조치', act), field('이유', why, '후기를 숨기면 쓴 사람에게 보입니다.'), b));
+  };
+  const back = (x) => { const b = h('button.btn', { type: 'button' }, '다시 보이게 하기'); b.onclick = busy(b, err, async () => { await api('admin/doctors/' + x.id + '/show', {}); toast('저장했습니다.'); route(); }); return li(h('div.between', null, x.name, b)); };
+  show('운영: 의사', false, admTabs('#/admin/doctors'), h('p.sub', null, '건강과 관련될 수 있어 후기를 쓴 사람과 알려 온 사람은 보여 주지 않습니다.'), err, d.notes.length ? h('ul.cards', null, d.notes.map(row)) : h('p.sub', null, '처리할 내용이 없습니다.'), d.hidden.length ? h('section', null, h('h2', null, '숨긴 의사'), h('ul.cards', null, d.hidden.map(back))) : null);
+}
+const admTabs = (on) => h('div.chips', null, [['#/admin', '처리할 신고'], ['#/admin/done', '처리한 신고'], ['#/admin/doctors', '의사'], ['#/admin/users', '회원'], ['#/admin/log', '기록']].map(([to, n]) => h('a.btn', { href: to, 'aria-current': to === on ? 'page' : null }, n)));
 const li = (...k) => h('li', { style: 'padding:12px 0;border-bottom:1px solid var(--line)' }, ...k);
 async function aList(g, done) {
   const d = await api('admin/reports' + (done ? '?done=1' : ''));
@@ -434,6 +563,7 @@ async function aLog(g) {
 
 const ROUTES = [[/^$/, vList], [/^item\/(\d+)$/, vItem], [/^bundle\/(\d+)$/, async (g, id) => { const u = await api('users/' + id); if (g === gen) vList(g, id, u.name); }], [/^user\/(\d+)$/, vUser], [/^login$/, vLogin], [/^join$/, vJoin],
   [/^post$/, vPost, 1], [/^edit\/(\d+)$/, vPost, 1], [/^chats$/, vChats, 1], [/^chat\/(\d+)$/, vChat, 1], [/^mine$/, vMine, 1], [/^account$/, vAccount, 1], [/^report\/(item|user|review)\/(\d+)$/, vReport, 1], [/^appeal$/, (g) => vAppeal(g), 1], [/^appeal\/(item|review)\/(\d+)$/, vAppeal, 1], [/^done\/(\d+)$/, vDone, 1], [/^review\/(\d+)$/, vReview, 1],
+  [/^doctors$/, vDocs], [/^doctor\/new$/, vDocNew, 1], [/^doctor\/(\d+)$/, vDoc], [/^doctor\/(\d+)\/(visit|page)$/, vVisit, 1], [/^doctor\/(\d+)\/note$/, vDocNote, 1], [/^doctor\/(\d+)\/note\/(\d+)$/, vDocNote, 1], [/^admin\/doctors$/, aDocs, 2],
   [/^admin$/, (g) => aList(g), 2], [/^admin\/done$/, (g) => aList(g, true), 2], [/^admin\/report\/(\d+)$/, aReport, 2], [/^admin\/users$/, aUsers, 2], [/^admin\/user\/(\d+)$/, aUser, 2], [/^admin\/log$/, aLog, 2]];
 async function route() {
   const g = ++gen, path = location.hash.replace(/^#\/?/, '');

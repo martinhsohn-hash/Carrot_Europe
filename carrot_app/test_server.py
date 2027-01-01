@@ -437,7 +437,7 @@ class T(unittest.TestCase):
         ja = json.loads(read('static/ja.js').split('window.JA = ')[1].rstrip(';\n'))
         js = read('static/app.js')
         member = js[:js.index('// 운영자\n')] + js[js.index('const ROUTES = ['):]
-        need = set(re.findall(r"\bT\('((?:[^'\\\\]|\\\\.)*)'", member)) | set(server.CATS + server.REASONS) | {a for a in server.AREAS if not re.match(r'파리 \d+구$', a)}
+        need = set(re.findall(r"\bT\('((?:[^'\\\\]|\\\\.)*)'", member)) | set(server.CATS + server.REASONS + server.SPECS + server.SECTORS + server.TALKS + server.TYPES + server.WAITS + server.GOOD + server.BAD + server.AGAIN + server.NEWP + server.DOC_REASONS) | {a for a in server.AREAS if not re.match(r'파리 \d+구$', a)}
         src = read('server.py')
         src_member = src[:src.index('# ---- 운영자 ----')] + src[src.index('# 정지된 회원도'):]
         need |= {m for m in re.findall(r"(?:Err\(\d+, |return )'([^'%]*[가-힣][^'%]*)'\)?\n", src_member)}
@@ -449,6 +449,95 @@ class T(unittest.TestCase):
             self.assertNotRegex(v, '[가-힣]', k)
         left = [l.strip()[:80] for l in member.split('\n') if not re.match(r'\s*(//|const RULES|\[/\^)', l) and re.search("'[^']*[가-힣]", re.sub(r"/\*.*?\*/|\bT\([^()]*?'(?:[^'])*'(?: : '[^']*')?|/\^파리.*?/", '', l)) and '한국어' not in l and '탈퇴한 회원' not in l]
         self.assertEqual(left, [], '번역을 거치지 않는 문장')
+
+    URL = 'https://www.doctolib.fr/dermatologue/paris/exemple-%s-paris'
+
+    def visit(self, **k):
+        return dict(dict(kind='visit', fee='60', type='첫 진료', when=server.halves()[0], talks=['영어'], wait='2주 안', points=['설명을 자세히 해 줌', '30분 넘게 기다림'], again='네', text='입구는 안뜰 쪽', agree=True), **k)
+
+    def doctor(self, u, slug, **k):
+        return u.post('doctors', dict(dict(url=self.URL % slug, name='Exemple ' + slug, spec='피부과', area='파리 15구', sector='섹터 2', seen=True, **self.visit()), **k))
+
+    def test_doctor_address(self):
+        u = self.user()
+        d = u.post('doctors/find', {'url': '진료 받은 분 Dr Exemple A HTTPS://www.doctolib.fr/Dermatologue/paris/exemple-a-paris/booking/motives?pid=practice-1&x=2 공유'})[1]
+        self.assertEqual(d, {'id': None, 'url': self.URL % 'a', 'name': 'Exemple A', 'spec': '피부과'})
+        for bad in ('', 'https://www.doctolib.fr/dermatologue/paris', 'https://evil.example/dermatologue/paris/x-y', 'https://www.doctolib.fr.evil.example/a1/b1/c1', 'javascript:alert(1)', 'https://www.doctolib.fr/search/x1/y1', 5):
+            self.assertEqual(u.post('doctors/find', {'url': bad})[0], 400, bad)
+
+    def test_doctor_reviews(self):
+        a, b, w = self.user('비밀작성자'), self.user(), self.guest()
+        self.assertEqual(self.doctor(w, 'r')[0], 401)
+        self.assertEqual(self.doctor(a, 'r', seen=False)[0], 400)
+        for bad in (dict(agree=False), dict(talks=[]), dict(talks=['라틴어']), dict(points=[1]), dict(points='x'), dict(when='2001-1'), dict(again=True), dict(type=[]), dict(fee='많이'), dict(text='가' * 201), dict(kind='other'), dict(spec='없는 과')):
+            self.assertEqual(self.doctor(a, 'r', **bad)[0], 400, bad)
+        self.assertEqual(self.sql("SELECT count(*) FROM doctors WHERE path LIKE '%exemple-r-%'"), [(0,)])
+        did = self.doctor(a, 'r')[1]['id']
+        self.assertEqual(self.doctor(b, 'r', fee='75,50', again='아니요')[1]['id'], did)
+        d = w.get('doctors/%d' % did)[1]
+        self.assertEqual((d['visits'], d['yes'], d['no'], d['fee'], d['paid'], d['talks']), (2, 1, 1, [6000, 7550], True, ['영어']))
+        raw = json.dumps([d, w.get('doctors')[1]], ensure_ascii=False)
+        for secret in ('비밀작성자', a.email, '"uid"', 'agreed', 'created'):
+            self.assertNotIn(secret, raw)
+        self.assertEqual([x['mine'] for x in a.get('doctors/%d' % did)[1]['list']], [True, False])
+        self.assertEqual(a.post('doctors/%d/visit' % did, self.visit(again='잘 모르겠어요'))[0], 200)  # 다시 쓰면 고쳐집니다.
+        d = w.get('doctors/%d' % did)[1]
+        self.assertEqual((d['visits'], d['yes']), (2, 0))
+        mine = [x['id'] for x in a.get('doctors/%d' % did)[1]['list'] if x['mine']][0]
+        self.assertEqual(b.post('visits/%d/delete' % mine, {})[0], 404)
+        self.assertIn('의사 후기', a.get('export')[1])
+        self.assertEqual(len(a.get('export')[1]['의사 후기']), 1)
+        a.post('leave', {})
+        self.assertEqual(w.get('doctors/%d' % did)[1]['visits'], 1)
+        last = b.get('doctors/%d' % did)[1]['list'][0]['id']
+        self.assertEqual(b.post('visits/%d/delete' % last, {}), (200, {'left': False}))
+        self.assertEqual(w.get('doctors/%d' % did)[0], 404)
+
+    def test_doctor_order_and_filter(self):
+        a, b = self.user(), self.user()
+        good = self.doctor(a, 'good', spec='안과')[1]['id']
+        poor = self.doctor(a, 'poor', spec='안과', again='아니요', talks=['한국어', '프랑스어'])[1]['id']
+        page = self.doctor(b, 'page', spec='안과', kind='page', newp='받음', fee='')[1]['id']
+        ids = lambda q: [d['id'] for d in a.get('doctors?' + q)[1]['doctors']]
+        from urllib.parse import quote
+        self.assertEqual(ids('spec=' + quote('안과')), [good, poor, page])
+        self.assertEqual(ids('spec=' + quote('안과') + '&talk=' + quote('한국어')), [poor])
+        self.assertEqual(ids('spec=' + quote('안과') + '&area=' + quote('불로뉴')), [])
+        self.sql('UPDATE users SET banned=? WHERE email=?', server.FOREVER, b.email)
+        self.assertEqual(ids('spec=' + quote('안과')), [good, poor])
+
+    def test_doctor_operator(self):
+        a, b, adm, w = self.user('숨은작성자'), self.user('숨은신고자'), self.user(), self.guest()
+        self.sql('UPDATE users SET admin=1 WHERE email=?', adm.email)
+        did = self.doctor(a, 'op')[1]['id']
+        vid = w.get('doctors/%d' % did)[1]['list'][0]['id']
+        self.assertEqual(a.post('doctors/%d/note' % did, {'visit': vid, 'reason': server.DOC_REASONS[3], 'text': ''})[0], 400)
+        self.assertEqual(b.post('doctors/%d/note' % did, {'visit': vid, 'reason': '없는 이유', 'text': ''})[0], 400)
+        self.assertEqual(b.post('doctors/%d/note' % did, {'visit': vid, 'reason': server.DOC_REASONS[2], 'text': '병명'})[0], 200)
+        self.assertEqual(b.post('doctors/%d/note' % did, {'visit': vid, 'reason': server.DOC_REASONS[2], 'text': ''})[0], 400)
+        self.assertEqual(b.get('admin/doctors')[0], 403)
+        d = adm.get('admin/doctors')[1]
+        for secret in ('숨은', a.email, b.email, 'uid'):
+            self.assertNotIn(secret, json.dumps(d, ensure_ascii=False))
+        nid = [n['id'] for n in d['notes'] if n['doctor'] == did][0]
+        self.assertEqual(adm.post('admin/docnotes/%d' % nid, {'do': 'visit', 'reason': ''})[0], 400)
+        self.assertEqual(adm.post('admin/docnotes/%d' % nid, {'do': 'visit', 'reason': '병명이 적혀 있습니다'})[0], 200)
+        self.assertEqual(w.get('doctors/%d' % did)[0], 404)
+        self.assertEqual(a.get('doctors/%d' % did)[1]['list'][0]['hidden'], '병명이 적혀 있습니다')
+        self.assertEqual(a.post('doctors/%d/visit' % did, self.visit())[0], 400)
+        self.assertEqual(a.post('doctors/%d/note' % did, {'visit': vid, 'text': '병명이 아닙니다'})[0], 200)
+        nid = [n['id'] for n in adm.get('admin/doctors')[1]['notes'] if n['doctor'] == did][0]
+        self.assertEqual(adm.post('admin/docnotes/%d' % nid, {'do': 'undo', 'reason': '확인했습니다'})[0], 200)
+        self.assertEqual(w.get('doctors/%d' % did)[0], 200)
+        b.post('doctors/%d/note' % did, {'reason': server.DOC_REASONS[4], 'text': ''})
+        nid = [n['id'] for n in adm.get('admin/doctors')[1]['notes'] if n['doctor'] == did][0]
+        self.assertEqual(adm.post('admin/docnotes/%d' % nid, {'do': 'doctor', 'reason': '본인 요청입니다'})[0], 200)
+        self.assertEqual(w.get('doctors/%d' % did)[0], 404)
+        self.assertEqual(self.doctor(b, 'op')[0], 400)
+        self.assertEqual(adm.post('admin/doctors/%d/show' % did, {})[0], 200)
+        self.assertEqual(w.get('doctors/%d' % did)[0], 200)
+        for l in adm.get('admin/log')[1]['log']:
+            self.assertNotIn('숨은', l['name'])
 
     def test_web_safety(self):
         u = self.user()

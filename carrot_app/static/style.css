@@ -83,3 +83,5 @@ legend{padding:0;font-size:14px;font-weight:600}
 }
 :lang(ja) body{font-family:"Hiragino Sans","Yu Gothic UI","Meiryo","Noto Sans JP",sans-serif}
 @media(max-width:699px){:lang(ja) #nav a{font-size:12px}}
+.picks{display:flex;flex-wrap:wrap;gap:0 20px}
+@media(max-width:699px){#nav a{font-size:13px;gap:3px}#nav a:first-child:nth-last-child(7),#nav a:first-child:nth-last-child(7)~a{font-size:12px}}

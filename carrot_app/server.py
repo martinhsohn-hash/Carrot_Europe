@@ -31,6 +31,19 @@ CATS = ['가구', '가전', '육아', '책', '옷', '주방', '기타']
 AREAS = ['파리 %d구' % n for n in range(1, 21)] + ['불로뉴', '이시레물리노', '뇌이', '르발루아', '뱅센', '그 밖의 근교']
 LANGS = ['한국어', '日本語', 'Français', 'English']
 REASONS = ['돈을 먼저 보내라고 합니다', '물건이 설명과 다릅니다', '팔 수 없는 물건입니다', '불쾌한 말을 합니다', '다른 문제입니다']
+# 다녀온 의사
+SPECS = ['일반의', '소아과', '치과', '산부인과', '피부과', '안과', '이비인후과', '영상검사', '정형외과', '심장내과', '소화기내과', '신경과', '정신과', '심리상담', '비뇨기과', '치아 교정', '조산사', '물리치료', '도수치료', '그 밖의 과']
+SLUGS = [('medecin-generaliste', 0), ('pediatre', 1), ('orthodontiste', 15), ('dentiste', 2), ('chirurgien-dentiste', 2), ('gynecologue', 3), ('dermatologue', 4), ('ophtalmologue', 5), ('orl', 6), ('radiologue', 7),
+         ('chirurgien-orthopediste', 8), ('cardiologue', 9), ('gastro-enterologue', 10), ('neurologue', 11), ('psychiatre', 12), ('psychologue', 13), ('urologue', 14), ('sage-femme', 16), ('masseur-kinesitherapeute', 17), ('osteopathe', 18)]
+SECTORS = ['섹터 1', '섹터 2, OPTAM 가입', '섹터 2', '비협약', '잘 모름']
+TALKS = ['한국어', '일본어', '영어', '프랑스어']
+TYPES = ['첫 진료', '재진', '검사나 시술']
+WAITS = ['3일 안', '1주 안', '2주 안', '한 달 안', '한 달 넘게']
+GOOD = ['설명을 자세히 해 줌', '질문을 잘 받아 줌', '제시간에 시작함', '진료비를 미리 알려 줌', '카드로 낼 수 있음', '보험 서류를 잘 써 줌', '아이와 가기 편함']
+BAD = ['30분 넘게 기다림', '설명이 짧았음', '페이지와 금액이 달랐음', '현금이나 수표만 받음', '의사 쪽에서 예약을 바꿈']
+AGAIN = ['네', '잘 모르겠어요', '아니요']
+NEWP = ['받음', '받지 않음', '적혀 있지 않음']
+DOC_REASONS = ['예약 페이지가 열리지 않습니다', '이름, 과, 동네가 틀립니다', '병명이나 개인정보가 적혀 있습니다', '사실과 다른 후기입니다', '의사 본인이 수정이나 삭제를 원합니다', '다른 문제입니다']
 STATIC = {'/': ('index.html', 'text/html; charset=utf-8'), '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
           '/ja.js': ('ja.js', 'text/javascript; charset=utf-8'), '/style.css': ('style.css', 'text/css; charset=utf-8')}
 SESSION_DAYS = 30
@@ -63,6 +76,12 @@ CREATE TABLE IF NOT EXISTS reviews(id INTEGER PRIMARY KEY, item INTEGER NOT NULL
   created INTEGER NOT NULL, hidden INTEGER NOT NULL DEFAULT 0, hide_reason TEXT NOT NULL DEFAULT '', UNIQUE(item, author));
 CREATE INDEX IF NOT EXISTS reviews_target ON reviews(target);
 CREATE TABLE IF NOT EXISTS barred(hash TEXT PRIMARY KEY, until INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS doctors(id INTEGER PRIMARY KEY, path TEXT UNIQUE NOT NULL, name TEXT NOT NULL, spec TEXT NOT NULL, area TEXT NOT NULL, sector TEXT NOT NULL, created INTEGER NOT NULL,
+  hidden INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS visits(id INTEGER PRIMARY KEY, doctor INTEGER NOT NULL, uid INTEGER NOT NULL, kind TEXT NOT NULL, fee INTEGER, data TEXT NOT NULL, text TEXT NOT NULL, agreed INTEGER NOT NULL,
+  hidden INTEGER NOT NULL DEFAULT 0, hide_reason TEXT NOT NULL DEFAULT '', UNIQUE(doctor, uid, kind));
+CREATE INDEX IF NOT EXISTS visits_uid ON visits(uid);
+CREATE TABLE IF NOT EXISTS docnotes(id INTEGER PRIMARY KEY, doctor INTEGER NOT NULL, visit INTEGER, uid INTEGER NOT NULL, reason TEXT NOT NULL, text TEXT NOT NULL, created INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0);
 '''
 # 먼저 만든 자료에도 새 칸을 더합니다.
 ADD = [('users', 'admin', 'INTEGER NOT NULL DEFAULT 0'), ('users', 'banned', 'INTEGER NOT NULL DEFAULT 0'), ('users', 'ban_reason', "TEXT NOT NULL DEFAULT ''"),
@@ -274,12 +293,13 @@ def api_logout(h, c, me, b):
 
 
 def api_me(h, c, me, q):
-    d = {'dev': DEV, 'cats': CATS, 'areas': AREAS, 'langs': LANGS, 'reasons': REASONS, 'me': None}
+    d = {'dev': DEV, 'cats': CATS, 'areas': AREAS, 'langs': LANGS, 'reasons': REASONS, 'me': None,
+         'doc': {'specs': SPECS, 'sectors': SECTORS, 'talks': TALKS, 'types': TYPES, 'waits': WAITS, 'good': GOOD, 'bad': BAD, 'again': AGAIN, 'newp': NEWP, 'reasons': DOC_REASONS, 'halves': halves()}}
     if me:
         d['me'] = {'id': me['id'], 'name': me['name'], 'area': me['area'], 'langs': me['langs'].split(','), 'email': me['email'], 'admin': bool(me['admin']),
                    'ban': {'until': me['banned'], 'forever': me['banned'] >= FOREVER, 'reason': me['ban_reason']} if me['banned'] > now() else None}
         if me['admin']:
-            d['todo'] = one(c, 'SELECT count(*) n FROM reports WHERE done=0')['n']
+            d['todo'] = one(c, 'SELECT (SELECT count(*) FROM reports WHERE done=0) + (SELECT count(*) FROM docnotes WHERE done=0) n')['n']
         d['unread'] = one(c, '''SELECT count(*) n FROM messages m JOIN threads t ON t.id=m.thread WHERE m.uid<>? AND
             ((t.buyer=? AND m.id>t.read_b) OR (t.seller=? AND m.id>t.read_s))''', me['id'], me['id'], me['id'])['n']
     return d
@@ -569,6 +589,8 @@ def api_export(h, c, me, q):
             '보낸 메시지': [dict(r) for r in rows(c, 'SELECT thread,text,created FROM messages WHERE uid=?', u)],
             '쓴 후기': [dict(r) for r in rows(c, 'SELECT item,score,text,created FROM reviews WHERE author=?', u)],
             '찜': [r['item'] for r in rows(c, 'SELECT item FROM likes WHERE uid=?', u)],
+            '의사 후기': [dict(name=r['name'], kind=r['kind'], fee=r['fee'], text=r['text'], agreed=r['agreed'], **json.loads(r['data'])) for r in rows(c, 'SELECT v.*, d.name FROM visits v JOIN doctors d ON d.id=v.doctor WHERE v.uid=?', u)],
+            '의사 정보 알림': [dict(r) for r in rows(c, 'SELECT reason,text,created FROM docnotes WHERE uid=?', u)],
             '신고': [dict(r) for r in rows(c, 'SELECT reason,text,created FROM reports WHERE uid=?', u)]}
 
 
@@ -582,6 +604,9 @@ def api_leave(h, c, me, b):
     for r in rows(c, 'SELECT id FROM items WHERE uid=? AND removed=0', u):
         remove_item(c, r['id'])
     drop_photos(c, [r['id'] for r in rows(c, 'SELECT id FROM photos WHERE uid=?', u)])
+    for r in rows(c, 'SELECT id, doctor FROM visits WHERE uid=?', u):  # 건강과 관련될 수 있어 이름만 지우지 않고 모두 지웁니다.
+        drop_visit(c, r['id'], r['doctor'])
+    c.execute("UPDATE docnotes SET uid=0, text='' WHERE uid=?", (u,))
     for t in ('likes', 'sessions', 'blocks'):
         c.execute('DELETE FROM %s WHERE uid=?' % t, (u,))
     c.execute('UPDATE threads SET meet_at=NULL, meet_place=NULL, meet_by=NULL, meet_ok=0 WHERE buyer=? OR seller=?', (u, u))
@@ -728,7 +753,211 @@ def api_sent(h, c, me, q):
                         for r in rows(c, 'SELECT r.*, i.title FROM reports r LEFT JOIN items i ON i.id=r.item WHERE r.uid=? ORDER BY r.id DESC LIMIT 20', me['id'])]}
 
 
+# ---- 다녀온 의사 ----
+# 어느 과에 갔는지만으로도 건강 정보가 될 수 있습니다. 그래서 누가 썼는지는 다른 회원에게도 운영자 화면에도 내보내지 않습니다.
+def halves():
+    """다녀온 때는 반년 단위로만 받습니다. 날짜가 자세하면 누구인지 짐작할 수 있습니다."""
+    t, out = time.localtime(), []
+    y, n = t.tm_year, 1 if t.tm_mon < 7 else 2
+    for _ in range(4):
+        out.append('%d-%d' % (y, n))
+        y, n = (y, 1) if n == 2 else (y - 1, 2)
+    return out + ['0']
+
+
+def doc_path(v):
+    """붙여 넣은 글에서 닥터립 의사 페이지 주소만 꺼냅니다. 주소를 대신 열어 보지는 않습니다."""
+    m = re.search(r'https?://(?:www\.)?doctolib\.fr/([a-z0-9-]{2,80})/([a-z0-9-]{2,80})/([a-z0-9-]{2,120})(?![a-z0-9-])', str(v)[:3000], re.ASCII | re.I)
+    if not m or m.group(1).lower() in ('search', 'account', 'booking', 'appointments', 'sessions'):
+        raise Err(400, '닥터립 의사 페이지의 주소를 찾지 못했습니다. 의사 이름이 나오는 페이지의 주소를 넣어 주세요.')
+    return '/' + '/'.join(x.lower() for x in m.groups())
+
+
+def api_doc_find(h, c, me, b):
+    p = doc_path(b.get('url', ''))
+    d = one(c, 'SELECT id, hidden FROM doctors WHERE path=?', p)
+    if d and d['hidden']:
+        raise Err(400, '운영자가 숨긴 의사라 등록할 수 없습니다.')
+    spec, city, name = p[1:].split('/')
+    if name.endswith('-' + city):
+        name = name[:-len(city) - 1]
+    return {'id': d['id'] if d else None, 'url': 'https://www.doctolib.fr' + p, 'name': name.replace('-', ' ').title(), 'spec': next((SPECS[n] for k, n in SLUGS if spec.startswith(k)), '')}
+
+
+def many(b, key, options, label, low=0):
+    v = b.get(key)
+    if not isinstance(v, list) or any(x not in options for x in v) or len(v) < low:
+        raise Err(400, josa(label, '을', '를') + ' 골라 주세요.')
+    return [x for x in options if x in v]
+
+
+def doc_entry(b):
+    """후기는 정해진 항목에서 고릅니다. page: 예약 페이지만 확인, visit: 직접 다녀옴"""
+    kind = pick(b, 'kind', ('page', 'visit'), '입력 종류')
+    fee = None if str(b.get('fee', '')).strip() == '' else cents(b['fee'])
+    if kind == 'page':
+        return kind, fee, {'newp': pick(b, 'newp', NEWP, '새 환자 여부')}, ''
+    d = {'when': pick(b, 'when', halves(), '다녀온 때'), 'type': pick(b, 'type', TYPES, '방문 종류'), 'wait': pick(b, 'wait', WAITS, '예약까지 걸린 기간'),
+         'talks': many(b, 'talks', TALKS, '진료받은 언어', 1), 'points': many(b, 'points', GOOD + BAD, '겪은 일'), 'again': pick(b, 'again', AGAIN, '다시 갈지')}
+    t = text(b, 'text', '한마디', 200, 0, True)
+    if b.get('agree') is not True:
+        raise Err(400, '안내를 읽고 동의해 주세요.')
+    return kind, fee, d, t
+
+
+def save_visit(c, me, did, b):
+    limit(c, 'doc:%d' % me['id'], 30, 86400)
+    kind, fee, d, t = doc_entry(b)
+    old = one(c, 'SELECT id, hidden FROM visits WHERE doctor=? AND uid=? AND kind=?', did, me['id'], kind)
+    if old and old['hidden']:
+        raise Err(400, '운영자가 숨긴 후기는 고칠 수 없습니다. 이의를 내 주세요.')
+    a = (fee, json.dumps(d, ensure_ascii=False), t, now())
+    if old:
+        c.execute('UPDATE visits SET fee=?, data=?, text=?, agreed=? WHERE id=?', a + (old['id'],))
+    else:
+        c.execute('INSERT INTO visits(fee,data,text,agreed,doctor,uid,kind) VALUES(?,?,?,?,?,?,?)', a + (did, me['id'], kind))
+
+
+def drop_visit(c, vid, did):
+    c.execute('DELETE FROM visits WHERE id=?', (vid,))
+    c.execute('DELETE FROM docnotes WHERE visit=?', (vid,))
+    if not one(c, 'SELECT 1 FROM visits WHERE doctor=?', did):  # 남은 후기가 없으면 의사 정보도 남기지 않습니다. 운영자가 숨긴 의사는 다시 올라오지 않게 둡니다.
+        c.execute('DELETE FROM doctors WHERE id=? AND hidden=0', (did,))
+
+
+def get_doc(c, did):
+    d = one(c, 'SELECT * FROM doctors WHERE id=? AND hidden=0', did)
+    if not d:
+        raise Err(404, '없거나 숨겨진 의사입니다.')
+    return d
+
+
+def doc_card(d, v):
+    """v: 이 의사의 보이는 후기들"""
+    vis, pages = [x for x in v if x['kind'] == 'visit'], [x for x in v if x['kind'] == 'page']
+    data = [json.loads(x['data']) for x in vis]
+    first = [x['fee'] for x, y in zip(vis, data) if x['fee'] is not None and y['type'] == '첫 진료']
+    fees = first or [x['fee'] for x in pages if x['fee'] is not None]
+    return {'id': d['id'], 'name': d['name'], 'spec': d['spec'], 'area': d['area'], 'sector': d['sector'], 'url': 'https://www.doctolib.fr' + d['path'], 'visits': len(vis), 'pages': len(pages),
+            'yes': sum(y['again'] == AGAIN[0] for y in data), 'no': sum(y['again'] == AGAIN[2] for y in data), 'talks': [t for t in TALKS if any(t in y['talks'] for y in data)],
+            'fee': [min(fees), max(fees)] if fees else None, 'paid': bool(first)}
+
+
+SHOWN = 'SELECT v.* FROM visits v JOIN users u ON u.id=v.uid WHERE v.hidden=0 AND u.banned<=?'
+
+
+def api_docs(h, c, me, q):
+    w, a = 'hidden=0', []
+    for k in ('spec', 'area'):
+        if q.get(k):
+            w += ' AND %s=?' % k
+            a.append(q[k])
+    by = {}
+    for v in rows(c, SHOWN, now()):
+        by.setdefault(v['doctor'], []).append(v)
+    out = [doc_card(d, by[d['id']]) for d in rows(c, 'SELECT * FROM doctors WHERE ' + w, *a) if d['id'] in by]
+    if q.get('talk'):
+        out = [d for d in out if q['talk'] in d['talks']]
+    # 다시 가겠다는 사람이 많은 순서. 다녀온 사람이 없는 의사는 뒤에 둡니다.
+    out.sort(key=lambda d: (not d['visits'], d['no'] - d['yes'], -d['visits'], -d['id']))
+    return {'doctors': out[:200], 'all': bool(by)}
+
+
+def api_doc(h, c, me, q, did):
+    d, m = get_doc(c, did), me['id'] if me else 0
+    v = rows(c, SHOWN + ' AND v.doctor=? ORDER BY v.id DESC', now(), did)
+    see = [x for x in v if x['uid'] != m] + rows(c, 'SELECT * FROM visits WHERE doctor=? AND uid=?', did, m)
+    if not see:
+        raise Err(404, '없거나 숨겨진 의사입니다.')
+    see.sort(key=lambda x: (x['uid'] != m, -x['id']))
+    return dict(doc_card(d, v), list=[dict(json.loads(x['data']), id=x['id'], kind=x['kind'], fee=x['fee'], text=x['text'], mine=x['uid'] == m, hidden=x['hide_reason'] if x['hidden'] else None) for x in see])
+
+
+def api_doc_add(h, c, me, b):
+    p = doc_path(b.get('url', ''))
+    d = one(c, 'SELECT id, hidden FROM doctors WHERE path=?', p)
+    if d and d['hidden']:
+        raise Err(400, '운영자가 숨긴 의사라 등록할 수 없습니다.')
+    did = d['id'] if d else None
+    if not did:
+        if b.get('seen') is not True:
+            raise Err(400, '예약 페이지를 열어 의사 이름이 맞는지 확인해 주세요.')
+        did = c.execute('INSERT INTO doctors(path,name,spec,area,sector,created) VALUES(?,?,?,?,?,?)', (p, text(b, 'name', '의사 이름', 80, 2), pick(b, 'spec', SPECS, '진료 과목'),
+                        pick(b, 'area', AREAS, '동네'), pick(b, 'sector', SECTORS, '섹터'), now())).lastrowid
+    save_visit(c, me, did, b)
+    return {'id': did}
+
+
+def api_doc_visit(h, c, me, b, did):
+    get_doc(c, did)
+    save_visit(c, me, did, b)
+    return {}
+
+
+def api_doc_drop(h, c, me, b, vid):
+    v = one(c, 'SELECT id, doctor FROM visits WHERE id=? AND uid=?', vid, me['id'])
+    if not v:
+        raise Err(404, '내가 쓴 후기가 아닙니다.')
+    drop_visit(c, v['id'], v['doctor'])
+    return {'left': bool(one(c, 'SELECT 1 FROM doctors WHERE id=?', v['doctor']))}
+
+
+def api_doc_note(h, c, me, b, did):
+    """틀린 정보나 문제 있는 후기를 운영자에게 알립니다. 숨겨진 내 후기에는 이의를 냅니다."""
+    get_doc(c, did)
+    vid, reason = None, None
+    if b.get('visit') is not None:
+        vid = num(b['visit'])
+        v = one(c, 'SELECT uid, hidden FROM visits WHERE id=? AND doctor=?', vid, did)
+        if not v or (v['uid'] == me['id']) != bool(v['hidden']):
+            raise Err(400, '신고할 수 없는 대상입니다.')
+        if v['hidden']:
+            reason = '이의 제기'
+    if one(c, 'SELECT 1 FROM docnotes WHERE doctor=? AND visit IS ? AND uid=? AND done=0', did, vid, me['id']):
+        raise Err(400, '이미 보낸 내용을 확인하고 있습니다.')
+    limit(c, 'docnote:%d' % me['id'], 20, 86400)
+    c.execute('INSERT INTO docnotes(doctor,visit,uid,reason,text,created) VALUES(?,?,?,?,?,?)', (did, vid, me['id'], reason or pick(b, 'reason', DOC_REASONS, '이유'), text(b, 'text', '자세한 내용', 1000, 0, True), now()))
+    return {}
+
+
 # ---- 운영자 ----
+def adm_docs(h, c, me, q):
+    """알려 온 사람과 후기를 쓴 사람은 운영자에게도 보여 주지 않습니다."""
+    out = []
+    for n in rows(c, 'SELECT n.*, d.name, d.path, d.hidden gone FROM docnotes n JOIN doctors d ON d.id=n.doctor WHERE n.done=0 ORDER BY n.id LIMIT 200'):
+        v = one(c, 'SELECT kind, fee, data, text, hidden FROM visits WHERE id=?', n['visit']) if n['visit'] else None
+        out.append({'id': n['id'], 'doctor': n['doctor'], 'name': n['name'], 'url': 'https://www.doctolib.fr' + n['path'], 'gone': bool(n['gone']), 'reason': n['reason'], 'text': n['text'], 'at': n['created'],
+                    'visit': dict(json.loads(v['data']), kind=v['kind'], fee=v['fee'], text=v['text'], hidden=bool(v['hidden'])) if v else None})
+    return {'notes': out, 'hidden': [dict(r) for r in rows(c, 'SELECT id, name FROM doctors WHERE hidden=1 ORDER BY id DESC LIMIT 200')]}
+
+
+def adm_docnote(h, c, me, b, nid):
+    n = one(c, 'SELECT * FROM docnotes WHERE id=? AND done=0', nid)
+    if not n:
+        raise Err(404, '없거나 이미 처리한 내용입니다.')
+    do = pick(b, 'do', ('none', 'visit', 'doctor', 'undo'), '조치')
+    reason = text(b, 'reason', '이유', 500, 5, True) if do != 'none' else ''
+    name = one(c, 'SELECT name FROM doctors WHERE id=?', n['doctor'])['name']
+    if do in ('visit', 'undo'):
+        if not n['visit']:
+            raise Err(400, '숨길 후기가 없습니다.')
+        c.execute('UPDATE visits SET hidden=?, hide_reason=? WHERE id=?', (int(do == 'visit'), reason if do == 'visit' else '', n['visit']))
+    if do == 'doctor':
+        c.execute('UPDATE doctors SET hidden=1 WHERE id=?', (n['doctor'],))
+    note(c, me, {'none': '의사 정보 확인, 조치하지 않음', 'visit': '의사 후기를 가림', 'undo': '의사 후기를 다시 보임', 'doctor': '의사를 목록에서 가림'}[do] + ': ' + name, None, None, None, reason)
+    c.execute('UPDATE docnotes SET done=1 WHERE id=?', (nid,))
+    return {}
+
+
+def adm_doc_show(h, c, me, b, did):
+    d = one(c, 'SELECT name FROM doctors WHERE id=? AND hidden=1', did)
+    if not d:
+        raise Err(404, '숨긴 의사가 아닙니다.')
+    c.execute('UPDATE doctors SET hidden=0 WHERE id=?', (did,))
+    note(c, me, '의사를 목록에 다시 보임: ' + d['name'])
+    return {}
+
+
 def note(c, me, what, other=None, item=None, report=None, reason=''):
     c.execute('INSERT INTO log(admin,what,other,item,report,reason,created) VALUES(?,?,?,?,?,?,?)', (me['id'], what, other, item, report, reason, now()))
 
@@ -881,7 +1110,7 @@ def adm_log(h, c, me, q):
 
 
 # 정지된 회원도 할 수 있는 일
-WHILE_BANNED = (api_logout, api_leave, api_appeal, api_block)
+WHILE_BANNED = (api_logout, api_leave, api_appeal, api_block, api_doc_drop)
 # (방법, 주소, 함수, 0 누구나 / 1 로그인 / 2 운영자)
 ROUTES = [(m, re.compile('^' + p + '$', re.ASCII), f, a) for m, p, f, a in [
     ('GET', '/api/me', api_me, 0), ('POST', '/api/code', api_code, 0), ('POST', '/api/login', api_login, 0), ('POST', '/api/join', api_join, 0),
@@ -895,7 +1124,10 @@ ROUTES = [(m, re.compile('^' + p + '$', re.ASCII), f, a) for m, p, f, a in [
     ('GET', r'/api/threads/(\d{1,15})', api_thread, 1), ('GET', '/api/sent', api_sent, 1), ('POST', '/api/appeal', api_appeal, 1), ('POST', r'/api/threads/(\d{1,15})/messages', api_say, 1), ('POST', r'/api/threads/(\d{1,15})/meet', api_meet, 1),
     ('GET', '/api/admin/reports', adm_reports, 2), ('GET', r'/api/admin/reports/(\d{1,15})', adm_report, 2), ('POST', r'/api/admin/reports/(\d{1,15})/chat', adm_chat, 2),
     ('POST', r'/api/admin/reports/(\d{1,15})/resolve', adm_resolve, 2), ('POST', r'/api/admin/items/(\d{1,15})/hide', adm_hide, 2), ('POST', r'/api/admin/users/(\d{1,15})/ban', adm_ban, 2),
-    ('GET', '/api/admin/users', adm_users, 2), ('GET', r'/api/admin/users/(\d{1,15})', adm_user, 2), ('GET', '/api/admin/log', adm_log, 2)]]
+    ('GET', '/api/admin/users', adm_users, 2), ('GET', r'/api/admin/users/(\d{1,15})', adm_user, 2), ('GET', '/api/admin/log', adm_log, 2),
+    ('GET', '/api/doctors', api_docs, 0), ('POST', '/api/doctors', api_doc_add, 1), ('POST', '/api/doctors/find', api_doc_find, 1), ('GET', r'/api/doctors/(\d{1,15})', api_doc, 0),
+    ('POST', r'/api/doctors/(\d{1,15})/visit', api_doc_visit, 1), ('POST', r'/api/doctors/(\d{1,15})/note', api_doc_note, 1), ('POST', r'/api/visits/(\d{1,15})/delete', api_doc_drop, 1),
+    ('GET', '/api/admin/doctors', adm_docs, 2), ('POST', r'/api/admin/docnotes/(\d{1,15})', adm_docnote, 2), ('POST', r'/api/admin/doctors/(\d{1,15})/show', adm_doc_show, 2)]]
 
 
 class Handler(BaseHTTPRequestHandler):
