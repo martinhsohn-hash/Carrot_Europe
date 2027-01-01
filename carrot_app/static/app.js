@@ -1,0 +1,409 @@
+'use strict';
+const app = document.getElementById('app'), nav = document.getElementById('nav'), notice = document.getElementById('notice'), toastBox = document.getElementById('toast');
+let C = null, gen = 0, want = '', joinInfo = null, listScroll = 0, toastTimer = 0, shown = '';
+const F = { q: '', cat: '', area: '', max: '', free: false, open: false };
+const ST = ['판매 중', '예약 중', '거래 완료'];
+
+// 글자는 항상 글자로만 넣어 다른 회원이 쓴 내용이 코드로 실행되지 않게 합니다.
+function h(tag, props, ...kids) {
+  const [name, ...cls] = tag.split('.'), e = document.createElement(name);
+  if (cls.length) e.className = cls.join(' ');
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k in e && !['list', 'type', 'for'].includes(k)) e[k] = v;
+    else e.setAttribute(k, v === true ? '' : v);
+  }
+  e.append(...kids.flat(9).filter((x) => x != null && x !== false));
+  return e;
+}
+const money = (c) => (c ? (c / 100).toLocaleString('ko-KR', { minimumFractionDigits: c % 100 ? 2 : 0, maximumFractionDigits: 2 }) + ' €' : '무료 나눔');
+function ago(t) {
+  const s = Date.now() / 1000 - t;
+  return s < 60 ? '방금' : s < 3600 ? Math.floor(s / 60) + '분 전' : s < 86400 ? Math.floor(s / 3600) + '시간 전' : s < 604800 ? Math.floor(s / 86400) + '일 전' : new Date(t * 1000).toLocaleDateString('ko-KR');
+}
+const when = (s) => new Date(s).toLocaleString('ko-KR', { month: 'long', day: 'numeric', weekday: 'long', hour: 'numeric', minute: '2-digit' });
+const until = (b) => (b.forever ? '기한 없음' : new Date(b.until * 1000).toLocaleDateString('ko-KR') + '까지');
+function toast(t) { toastBox.textContent = t; clearTimeout(toastTimer); toastTimer = setTimeout(() => { toastBox.textContent = ''; }, 3500); }
+
+async function api(path, body, raw) {
+  let r, d;
+  try {
+    r = await fetch('/api/' + path, body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': raw ? 'image/jpeg' : 'application/json' }, body: raw ? body : JSON.stringify(body) });
+    d = await r.json();
+  } catch (e) { throw new Error('서버에 연결하지 못했습니다. 서버가 켜져 있는지 확인해 주세요.'); }
+  if (r.status === 401) { if (C) C.me = null; want = location.hash; go('#/login'); }
+  if (!r.ok) throw new Error(d.error || '다시 시도해 주세요.');
+  return d;
+}
+function go(to) { if (location.hash === to) route(); else location.hash = to; }
+async function refresh() { C = await api('me'); drawNav(); }
+function drawNav() {
+  const a = (to, name, n) => h('a', { href: to, 'aria-current': (to === '#/' ? ['', '#/'].includes(location.hash) : location.hash.startsWith(to)) ? 'page' : null }, name, n ? h('span.n', { 'aria-label': '새 메시지 ' + n + '개' }, n) : null);
+  const ban = C && C.me && C.me.ban;
+  notice.replaceChildren(...(ban ? [h('section.line', { 'aria-label': '이용 정지 안내' }, h('strong', null, '이용이 정지되었습니다 (' + until(ban) + ')'), h('p.pre', null, '이유: ' + ban.reason), h('p.sub', null, '둘러보기, 내 정보 내려받기, 탈퇴는 할 수 있습니다.'), h('a', { href: '#/appeal', style: 'display:inline-block;padding:10px 0' }, '이의 제기하기'))] : []));
+  nav.replaceChildren(...[a('#/', '둘러보기'), a('#/post', '글쓰기'), a('#/chats', '채팅', C && C.unread), a('#/mine', '내 거래'), C && C.me && C.me.admin ? a('#/admin', '운영', C.todo) : null, C && C.me ? a('#/account', '계정') : a('#/login', '로그인')].filter(Boolean));
+}
+function show(title, wide, ...kids) {
+  const t = h('h1', { tabIndex: -1 }, title);
+  app.className = wide ? 'wide' : '';
+  app.replaceChildren(h('div.col', null, t, ...kids));
+  document.title = title + ' - 중고거래';
+  if (shown) t.focus({ preventScroll: true });
+  shown = title; scrollTo(0, 0);
+}
+
+// 입력 부품
+const field = (label, input, hint) => h('label.f', null, label, input, hint && h('span.sub', { style: 'font-weight:400' }, hint));
+const select = (opts, val, props) => { const s = h('select', props, opts.map((o) => (Array.isArray(o) ? h('option', { value: o[0] }, o[1]) : h('option', { value: o }, o)))); s.value = val; return s; };
+const check = (label, on, props) => { const i = h('input', { type: 'checkbox', checked: !!on, ...props }), l = h('label.ck', null, i, label); l.input = i; return l; };
+const errBox = () => h('p.err', { role: 'alert' });
+function busy(btn, err, fn) {
+  return async (e) => {
+    if (e) e.preventDefault();
+    if (btn.disabled) return;
+    btn.disabled = true; err.textContent = '';
+    try { await fn(); } catch (x) { err.textContent = x.message; } finally { btn.disabled = false; }
+  };
+}
+// 되돌릴 수 없는 일은 한 번 더 묻습니다.
+function twice(label, ask, fn, err) {
+  let armed = false;
+  const b = h('button.btn.bad', { type: 'button' }, label), run = busy(b, err, fn);
+  b.addEventListener('click', () => { if (armed) return run(); armed = true; b.textContent = ask; setTimeout(() => { armed = false; b.textContent = label; }, 6000); });
+  return b;
+}
+function pic(id, alt) { return id ? h('img.ph', { src: '/photo/' + id + '.jpg', alt: alt || '', loading: 'lazy' }) : h('span.ph', null, '사진 없음'); }
+function card(i, extra) {
+  return h('li', null, h('a.card', { href: '#/item/' + i.id }, pic(i.photo), h('span', null, h('span.t', null, i.title), h('span.sub', null, i.area + ', ' + ago(i.created)),
+    h('span', { style: 'display:block' }, h('b', null, money(i.price)), i.status ? h('span.tag', null, ST[i.status]) : i.bundle ? h('span.tag', null, '귀국 정리') : null))), extra);
+}
+
+// 둘러보기
+function vList(g, seller, name) {
+  const out = h('ul.cards.grid'), note = h('p.sub', { role: 'status' }), more = h('button.btn', { type: 'button', hidden: true }, '더 보기');
+  let last = 0, turn = 0, timer = 0;
+  async function load(add) {
+    const t = ++turn, p = new URLSearchParams();
+    if (seller) { p.set('seller', seller); p.set('bundle', 1); } else for (const [k, v] of Object.entries(F)) if (v) p.set(k, v === true ? 1 : v.trim());
+    if (add) p.set('before', last);
+    try {
+      const d = await api('items?' + p);
+      if (t !== turn || g !== gen) return;
+      if (!add) out.replaceChildren();
+      out.append(...d.items.map((i) => card(i)));
+      if (d.items.length) last = d.items[d.items.length - 1].id;
+      more.hidden = !d.more;
+      note.textContent = out.children.length ? '' : '찾는 물건이 없습니다. 다른 이름이나 조건으로 찾아보세요.';
+      if (!add && listScroll && !seller) { scrollTo(0, listScroll); listScroll = 0; }
+    } catch (e) { if (t === turn) note.textContent = e.message; }
+  }
+  more.onclick = () => load(true);
+  if (seller) { show(name + '의 귀국 정리', true, h('p.sub', null, '한 사람이 내놓은 물건을 모아 봅니다.'), note, out, more); load(); return; }
+  const soon = () => { clearTimeout(timer); timer = setTimeout(load, 250); };
+  const chips = h('div.chips', { role: 'group', 'aria-label': '종류' });
+  const drawChips = () => chips.replaceChildren(...['', ...C.cats].map((c) => h('button.btn', { type: 'button', 'aria-pressed': String(F.cat === c), onclick: () => { F.cat = c; [...chips.children].forEach((b, k) => b.setAttribute('aria-pressed', String(['', ...C.cats][k] === c))); load(); } }, c || '전체')));
+  drawChips();
+  const ck = (k, label) => check(label, F[k], { onchange: (e) => { F[k] = e.target.checked; load(); } });
+  show('파리와 근교의 중고 물건', true,
+    h('input', { type: 'search', 'aria-label': '물건 이름으로 찾기', placeholder: '물건 이름으로 찾기', value: F.q, oninput: (e) => { F.q = e.target.value; soon(); } }), chips,
+    h('details', { open: !!(F.area || F.max || F.free || F.open) }, h('summary', { style: 'min-height:44px;padding:10px 0;cursor:pointer' }, '동네와 가격으로 좁히기'), h('div.col', null,
+      h('div.two', null, field('동네', select([['', '모든 동네'], ...C.areas], F.area, { onchange: (e) => { F.area = e.target.value; load(); } })),
+        field('최고 가격 (€)', h('input', { inputMode: 'decimal', placeholder: '제한 없음', value: F.max, oninput: (e) => { F.max = e.target.value; soon(); } }))),
+      h('div.row', null, ck('free', '무료 나눔만'), ck('open', '예약 중인 물건 숨기기')))),
+    note, out, more);
+  load();
+}
+
+const hiddenBox = (d, id) => h('div.line.warn', null, h('strong', null, '운영자가 이 글을 숨겼습니다'), h('p.pre', null, '이유: ' + d.hidden), d.mine ? h('a', { href: '#/appeal/' + id, style: 'display:inline-block;padding:10px 0' }, '이의 제기하기') : null);
+async function vItem(g, id) {
+  const d = await api('items/' + id);
+  if (g !== gen) return;
+  const err = errBox(), s = d.seller;
+  const like = h('button.btn', { type: 'button', 'aria-pressed': String(d.liked) }, d.liked ? '찜했음' : '찜하기');
+  like.onclick = busy(like, err, async () => { await api('items/' + id + '/like', { on: !d.liked }); d.liked = !d.liked; like.textContent = d.liked ? '찜했음' : '찜하기'; like.setAttribute('aria-pressed', String(d.liked)); });
+  const talk = h('button.btn.main.grow', { type: 'button' }, '채팅하기');
+  talk.onclick = busy(talk, err, async () => { const t = await api('threads', { item: id }); go('#/chat/' + t.id); });
+  show(d.title, false,
+    d.photos.length ? h('div.shots', { tabIndex: d.photos.length > 1 ? 0 : -1, 'aria-label': '사진 ' + d.photos.length + '장' }, d.photos.map((p, k) => h('img', { src: '/photo/' + p + '.jpg', alt: d.title + ' 사진 ' + (k + 1) }))) : null,
+    d.photos.length > 1 ? h('p.sub', null, '사진 ' + d.photos.length + '장. 옆으로 밀어 보세요.') : null,
+    h('div.row', null, h('strong', { style: 'font-size:24px' }, money(d.price)), d.status ? h('span.tag', null, ST[d.status]) : null),
+    h('p.sub', null, d.cat + ', ' + d.area + ', ' + ago(d.created)),
+    d.hidden != null ? hiddenBox(d, id) : null,
+    d.descr ? h('p.pre', null, d.descr) : h('p.sub', null, '설명이 없습니다. 채팅으로 물어보세요.'),
+    h('div.line', null, h('a', { href: '#/user/' + s.id }, s.name), h('p.sub', null, [s.area, '이메일 확인됨', '거래 완료 ' + s.sold + '건'].join(', '))),
+    d.others ? h('a.btn', { href: '#/bundle/' + s.id }, '이 사람의 귀국 정리 물건 ' + d.others + '개 더 보기') : null,
+    h('p.box', null, '물건을 보기 전에는 돈을 보내지 마세요. 사람이 많은 역 근처에서 만나세요.'), err,
+    d.mine ? h('div.act', null, h('a.btn.main.grow', { href: '#/edit/' + id }, '글 고치기'), h('a.btn', { href: '#/mine' }, '상태 바꾸기'))
+      : [h('a', { href: '#/report/item/' + id, style: 'align-self:flex-start;padding:10px 0' }, '신고하기'), h('div.act', null, like, d.status === 2 ? h('p.grow', { style: 'align-self:center' }, '거래가 끝난 물건입니다.') : talk)]);
+}
+
+// 사진은 올리기 전에 줄이고 다시 저장해 촬영 위치 정보가 남지 않게 합니다.
+async function shrink(file) {
+  let b;
+  try { b = await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch (e) { throw new Error(file.name + ': 열 수 없는 사진입니다. JPG나 PNG로 올려 주세요.'); }
+  const k = Math.min(1, 1280 / Math.max(b.width, b.height)), c = h('canvas', { width: Math.max(1, Math.round(b.width * k)), height: Math.max(1, Math.round(b.height * k)) }), x = c.getContext('2d');
+  x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(b, 0, 0, c.width, c.height);
+  const out = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.84));
+  if (!out) throw new Error(file.name + ': 사진을 바꾸지 못했습니다.');
+  return out;
+}
+async function vPost(g, id) {
+  const d = id ? await api('items/' + id) : { title: '', price: null, cat: '', area: C.me.area, descr: '', bundle: 0, photos: [] };
+  if (g !== gen) return;
+  if (id && !d.mine) return go('#/item/' + id);
+  const photos = [...d.photos], thumbs = h('div.thumbs'), perr = errBox(), err = errBox();
+  const draw = () => thumbs.replaceChildren(...photos.map((p, k) => h('div.thumb', null, h('img', { src: '/photo/' + p + '.jpg', alt: '올린 사진 ' + (k + 1) }), h('button', { type: 'button', 'aria-label': '사진 ' + (k + 1) + ' 빼기', onclick: () => { photos.splice(k, 1); draw(); } }, '빼기'))));
+  draw();
+  const file = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true }), choose = h('button.btn', { type: 'button', onclick: () => file.click() }, '사진 고르기'), save = h('button.btn.main.grow', { type: 'submit' }, id ? '고친 내용 저장하기' : '올리기');
+  file.onchange = async () => {
+    perr.textContent = ''; save.disabled = choose.disabled = true; choose.textContent = '올리는 중';
+    for (const f of [...file.files]) {
+      if (photos.length >= 10) { perr.textContent = '사진은 10장까지 올릴 수 있습니다.'; break; }
+      try { photos.push((await api('photos', await shrink(f), true)).id); draw(); } catch (e) { perr.textContent = e.message; }
+    }
+    file.value = ''; save.disabled = choose.disabled = false; choose.textContent = '사진 더하기';
+  };
+  const title = h('input', { value: d.title, maxLength: 60, placeholder: '예: 원목 책상과 의자' }), price = h('input', { inputMode: 'decimal', placeholder: '45', value: d.price ? String(d.price / 100) : '' });
+  const cat = select([['', '고르기'], ...C.cats], d.cat), area = select(C.areas, d.area), descr = h('textarea', { rows: 5, maxLength: 2000, value: d.descr, placeholder: '크기, 상태, 받으러 올 수 있는 날' });
+  const pf = field('가격 (€)', price), free = check('무료로 나눕니다', d.price === 0, { onchange: () => { pf.hidden = free.input.checked; } }), bundle = check('귀국 정리 묶음에 넣기', d.bundle);
+  pf.hidden = free.input.checked;
+  const form = h('form.col', { noValidate: true }, h('div.row', null, choose, file, h('span.sub', null, '10장까지. 촬영 위치 정보는 지우고 올립니다.')), thumbs, perr, field('제목', title), h('div.two', null, field('종류', cat), field('동네', area)), pf, free, field('설명', descr), bundle,
+    h('p.sub', null, '정확한 주소와 전화번호는 쓰지 마세요. 약품, 술, 담배, 신분증은 올릴 수 없습니다.'), err, h('div.act', null, save));
+  form.onsubmit = busy(save, err, async () => {
+    const r = await api(id ? 'items/' + id : 'items', { title: title.value, price: price.value, free: free.input.checked, cat: cat.value, area: area.value, descr: descr.value, bundle: bundle.input.checked, photos });
+    toast(id ? '고친 내용을 저장했습니다.' : '물건을 올렸습니다.'); go('#/item/' + r.id);
+  });
+  show(id ? '글 고치기' : '물건 올리기', false, form);
+}
+
+async function vMine(g) {
+  const d = await api('mine');
+  if (g !== gen) return;
+  const err = errBox(), body = h('div');
+  let tab = vMine.tab || 0;
+  const tabs = h('div.chips', { role: 'group', 'aria-label': '보기' });
+  const draw = () => {
+    vMine.tab = tab;
+    tabs.replaceChildren(...[...ST, '찜'].map((n, k) => h('button.btn', { type: 'button', 'aria-pressed': String(tab === k), onclick: () => { tab = k; draw(); tabs.children[k].focus(); } }, n + ' ' + (k === 3 ? d.liked : d.items.filter((i) => i.status === k)).length)));
+    const list = tab === 3 ? d.liked : d.items.filter((i) => i.status === tab);
+    body.replaceChildren(list.length ? h('ul.cards', null, list.map((i) => card(i, tab === 3 ? null : tools(i)))) : h('p.sub', { style: 'padding:20px 0' }, tab === 3 ? '찜한 물건이 없습니다.' : '여기에 해당하는 물건이 없습니다.'));
+  };
+  const tools = (i) => h('div.row', { style: 'padding:10px 0 16px' }, i.hidden != null ? h('div', { style: 'width:100%' }, hiddenBox({ hidden: i.hidden, mine: true }, i.id)) : null, ST.map((n, k) => {
+    if (k === i.status) return null;
+    const b = h('button.btn', { type: 'button' }, n + '으로 바꾸기'.replace('으로', k === 2 ? '로' : '으로'));
+    b.onclick = busy(b, err, async () => { await api('items/' + i.id + '/status', { status: k }); i.status = k; toast(i.title + ': ' + n); const f = await api('mine'); d.sold = f.sold; d.sum = f.sum; sold(); draw(); });
+    return b;
+  }), h('a.btn', { href: '#/edit/' + i.id }, '고치기'), twice('지우기', '한 번 더 누르면 지웁니다', async () => { await api('items/' + i.id + '/delete', {}); d.items = d.items.filter((x) => x !== i); toast('지웠습니다.'); draw(); }, err), i.chats ? h('span.sub', null, '채팅 ' + i.chats + '개') : null);
+  const total = h('p'), sold = () => { total.textContent = d.sold + '건, ' + (d.sum ? money(d.sum) : '0 €'); };
+  sold(); draw();
+  show('내 거래', false, tabs, err, body, h('div.box', null, h('h2', null, '올해 거래 완료'), total));
+}
+
+// 채팅
+async function vChats(g) {
+  const list = h('ul.cards'), note = h('p.sub', { role: 'status' });
+  show('채팅', false, note, list);
+  const load = async () => {
+    const d = await api('threads');
+    if (g !== gen) return;
+    note.textContent = d.threads.length ? '' : '아직 대화가 없습니다. 물건 화면에서 채팅하기를 누르면 시작됩니다.';
+    list.replaceChildren(...d.threads.map((t) => h('li', null, h('a.card', { href: '#/chat/' + t.id }, pic(t.photo), h('span.grow', null, h('span.between', null, h('strong', null, t.name), h('span.sub', null, ago(t.at))), h('span.sub', { style: 'display:block' }, t.title), h('span', { style: 'display:block' }, t.last.slice(0, 60)), t.unread ? h('span.n', null, '새 메시지 ' + t.unread) : null)))));
+  };
+  await load(); poll(g, load, 5000);
+}
+function poll(g, fn, ms) {
+  setTimeout(async () => { if (g !== gen) return; if (!document.hidden) { try { await fn(); } catch (e) { /* 다음 차례에 다시 시도 */ } } poll(g, fn, ms); }, ms);
+}
+async function vChat(g, id) {
+  const box = h('div.msgs', { role: 'log', 'aria-label': '대화' }), meet = h('div'), err = errBox(), stop = h('p.sub'), foot = h('div');
+  let last = 0, sig = '', d = null, running = null;
+  const input = h('textarea', { rows: 1, maxLength: 1000, 'aria-label': '메시지', placeholder: '메시지' }), send = h('button.btn.main', { type: 'submit' }, '보내기');
+  async function pull() {
+    const n = await api('threads/' + id + '?after=' + last);
+    if (g !== gen) return;
+    const first = !d, end = innerHeight + scrollY > document.documentElement.scrollHeight - 160;
+    d = n;
+    for (const m of d.messages) if (m.id > last) { last = m.id; box.append(h(m.mine ? 'div.m.me' : 'div.m', null, m.text, h('small', null, new Date(m.at * 1000).toLocaleTimeString('ko-KR', { hour: 'numeric', minute: '2-digit' })))); }
+    const s = JSON.stringify([d.meet, d.shut]);
+    if (s !== sig) { sig = s; drawMeet(); form.hidden = !!d.shut; stop.textContent = d.shut; }
+    if (d.messages.length && !first) { if (end) scrollTo(0, document.documentElement.scrollHeight); if (d.messages.some((m) => !m.mine)) refresh(); }
+  }
+  // 겹쳐 불러와 같은 메시지가 두 번 나오지 않게 합니다.
+  const sync = () => (running = (running || Promise.resolve()).catch(() => {}).then(pull));
+  const act = (label, cls, body) => { const b = h('button.btn' + cls, { type: 'button' }, label); b.onclick = busy(b, err, async () => { try { await api('threads/' + id + '/meet', body()); } finally { await sync(); } }); return b; };
+  function drawMeet(open) {
+    const m = d.meet;
+    if (d.shut) return meet.replaceChildren();
+    if (open || !m) {
+      const at = h('input', { type: 'datetime-local', value: m ? m.at : '' }), place = h('input', { maxLength: 80, placeholder: '예: 뒤플렉스역 1번 출구', value: m ? m.place : '' });
+      return meet.replaceChildren(h('details.line', { open: !!open }, h('summary', { style: 'min-height:24px;cursor:pointer;font-weight:600' }, '만날 약속 정하기'), h('div.col', { style: 'margin-top:12px' }, field('날짜와 시간 (파리 시간)', at), field('만날 곳', place), act('약속 제안하기', '.main', () => ({ do: 'ask', at: at.value, place: place.value })))));
+    }
+    const change = h('button.btn', { type: 'button', onclick: () => drawMeet(true) }, '바꾸기');
+    meet.replaceChildren(h('section.line.col', { 'aria-live': 'polite' }, h('h2', { style: 'margin:0' }, m.ok ? '약속을 확정했습니다' : m.mine ? '상대가 확인하기를 기다립니다' : '약속 제안이 왔습니다'), h('p', null, when(m.at), h('br'), m.place),
+      h('div.row', null, !m.ok && !m.mine ? act('이 약속으로 확정하기', '.main', () => ({ do: 'ok', at: m.at, place: m.place })) : null, change, twice('약속 취소', '한 번 더 누르면 취소합니다', async () => { await api('threads/' + id + '/meet', { do: 'no' }); await sync(); }, err))));
+  }
+  const form = h('form.row', { style: 'flex-wrap:nowrap;width:100%', onsubmit: busy(send, err, async () => { const t = input.value; if (!t.trim()) return; await api('threads/' + id + '/messages', { text: t }); input.value = ''; await sync(); scrollTo(0, document.documentElement.scrollHeight); input.focus(); }) }, h('div.grow', null, input), send);
+  input.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer:fine)').matches) { e.preventDefault(); form.requestSubmit(); } };
+  await sync();
+  if (g !== gen) return;
+  const i = d.item;
+  foot.className = 'act'; foot.append(h('div.col.grow', { style: 'gap:6px' }, err, stop, form));
+  const inner = [pic(i.photo), h('span', null, h('span.t', null, i.title), i.removed ? h('span.sub', null, '지워진 물건입니다') : h('span', null, h('b', null, money(i.price)), h('span.tag', null, ST[i.status])))];
+  show(d.other.name, false, i.removed ? h('div.card', null, inner) : h('a.card', { href: '#/item/' + i.id }, inner), meet, box, d.other.gone ? null : h('a', { href: '#/report/user/' + d.other.id, style: 'padding:10px 0;align-self:flex-start' }, '신고하거나 차단하기'), foot);
+  if (box.children.length) scrollTo(0, document.documentElement.scrollHeight);
+  refresh(); poll(g, sync, 3000);
+}
+
+// 회원
+async function vUser(g, id) {
+  const d = await api('users/' + id);
+  if (g !== gen) return;
+  const err = errBox(), b = h('button.btn', { type: 'button' }, d.blocked ? '차단 풀기' : '차단하기');
+  b.onclick = busy(b, err, async () => { await api('users/' + id + '/block', { on: !d.blocked }); d.blocked = !d.blocked; b.textContent = d.blocked ? '차단 풀기' : '차단하기'; toast(d.blocked ? '차단했습니다. 서로의 글이 보이지 않습니다.' : '차단을 풀었습니다.'); });
+  show(d.name, false, h('p', null, d.area + ', ' + d.langs.join(', ')), h('div.line', null, h('h2', null, '확인된 정보'), h('p', null, '이메일을 확인했습니다.'), h('p', null, '신분증은 확인하지 않습니다. 만날 때 직접 살펴보세요.')),
+    h('p', null, '거래 완료 ' + d.sold + '건, ' + new Date(d.since * 1000).toLocaleDateString('ko-KR') + ' 가입'), h('a.btn', { href: '#/bundle/' + id }, '귀국 정리 물건 보기'), d.mine ? null : h('div.row', null, b, h('a.btn', { href: '#/report/user/' + id }, '신고하기')), err);
+}
+function vReport(g, kind, id) {
+  const err = errBox(), send = h('button.btn.main.grow', { type: 'submit' }, '신고 보내기'), more = h('textarea', { rows: 4, maxLength: 2000 }), block = check('이 사람의 글과 채팅 보지 않기', true);
+  const form = h('form.col', null, h('fieldset', null, h('legend', null, '어떤 문제인가요?'), C.reasons.map((r, k) => h('label.ck', null, h('input', { type: 'radio', name: 'why', value: r, checked: !k }), r))), field('자세한 내용', more), block, h('p.sub', null, '신고한 사람의 이름은 상대에게 알리지 않습니다. 확인에 필요하면 운영자가 이 사람과 나눈 대화를 볼 수 있습니다.'), err, h('div.act', null, send));
+  form.onsubmit = busy(send, err, async () => {
+    await api('report', { [kind]: id, reason: form.elements.why.value, text: more.value, block: block.input.checked });
+    show('신고를 받았습니다', false, h('p', null, '운영자가 내용을 확인합니다. 처리했는지는 계정 화면에서 볼 수 있습니다. 이미 돈을 보냈다면 은행에 먼저 연락하세요.'), h('a.btn.main', { href: '#/' }, '목록으로 돌아가기'));
+  });
+  show('신고하기', false, form);
+}
+function person(v) {
+  const name = h('input', { value: v.name, maxLength: 20, placeholder: '실명이 아니어도 됩니다' }), area = select([['', '고르기'], ...C.areas], v.area), langs = C.langs.map((l) => check(l, v.langs.includes(l)));
+  return { el: [field('보일 이름', name), field('동네', area), h('fieldset', null, h('legend', null, '읽을 수 있는 언어'), h('div.row', null, langs))], get: () => ({ name: name.value, area: area.value, langs: C.langs.filter((l, k) => langs[k].input.checked) }) };
+}
+async function entered(msg) { await refresh(); const to = want || '#/'; want = ''; toast(msg); go(to); }
+function vLogin() {
+  const err = errBox(), btn = h('button.btn.main', { type: 'submit' }, '로그인 번호 받기'), mail = h('input', { type: 'email', autocomplete: 'email', placeholder: 'name@example.com' });
+  const form = h('form.col', { noValidate: true }, field('이메일', mail), err, btn);
+  form.onsubmit = busy(btn, err, async () => { const r = await api('code', { email: mail.value }); step2(mail.value, r.dev_code); });
+  show('로그인 또는 가입', false, h('p.sub', null, '물건은 가입하지 않아도 볼 수 있습니다. 채팅과 글쓰기는 가입한 뒤에 할 수 있습니다.'), form, h('p.sub', null, '비밀번호는 만들지 않습니다. 처음이면 가입, 이미 회원이면 로그인으로 이어집니다.'));
+  function step2(email, dev) {
+    const e2 = errBox(), b2 = h('button.btn.main', { type: 'submit' }, '확인하기'), code = h('input', { inputMode: 'numeric', autocomplete: 'one-time-code', maxLength: 6, style: 'font-size:24px;letter-spacing:8px' });
+    const f2 = h('form.col', { noValidate: true }, field('6자리 번호', code), e2, b2);
+    f2.onsubmit = busy(b2, e2, async () => { const r = await api('login', { email, code: code.value }); if (r.new) { joinInfo = { email, token: r.token }; go('#/join'); } else await entered('로그인했습니다.'); });
+    show('번호를 넣어 주세요', false, dev ? h('div.box', null, h('strong', null, '시험용: 번호는 ' + dev + '입니다'), h('p.sub', null, '메일 발송을 연결하기 전이라 메일 대신 여기에 보여 줍니다.')) : h('p', null, email + '로 보냈습니다.'), f2, h('button.btn', { type: 'button', onclick: vLogin }, '이메일 다시 넣기'));
+    code.focus();
+  }
+}
+function vJoin() {
+  if (!joinInfo) return go('#/login');
+  const p = person({ name: '', area: '', langs: ['한국어'] }), err = errBox(), b = h('button.btn.main', { type: 'submit' }, '가입 마치기'), left = h('p.sub', { role: 'status' });
+  const ck = ['18세 이상입니다 (필수)', '이용 약관에 동의합니다 (필수)', '개인정보 안내를 읽었습니다 (필수)'].map((t) => check(t, false, { onchange: count }));
+  function count() { const n = ck.filter((c) => !c.input.checked).length; left.textContent = n ? '필수 항목 ' + n + '개를 확인해 주세요.' : '모두 확인했습니다.'; }
+  count();
+  const form = h('form.col', { noValidate: true }, p.el, h('div', null, ck), h('p.sub', null, '시험판이라 약관과 개인정보 안내는 아직 초안도 없습니다. 출시 전에 써야 합니다.'), left, err, b);
+  form.onsubmit = busy(b, err, async () => { const [adult, terms, privacy] = ck.map((c) => c.input.checked); await api('join', { ...joinInfo, ...p.get(), adult, terms, privacy }); joinInfo = null; await entered('가입했습니다.'); });
+  show('프로필 만들기', false, form);
+}
+async function vAccount(g) {
+  const [bl, sent] = await Promise.all([api('blocks'), api('sent')]);
+  if (g !== gen) return;
+  const p = person(C.me), err = errBox(), e2 = errBox(), b = h('button.btn.main', { type: 'submit' }, '저장하기'), out = h('button.btn', { type: 'button' }, '로그아웃'), list = h('div');
+  const form = h('form.col', { noValidate: true }, p.el, err, b);
+  form.onsubmit = busy(b, err, async () => { await api('profile', p.get()); await refresh(); toast('저장했습니다.'); });
+  out.onclick = busy(out, e2, async () => { await api('logout', {}); await refresh(); toast('로그아웃했습니다.'); go('#/'); });
+  const draw = () => list.replaceChildren(...(bl.users.length ? bl.users.map((u) => { const x = h('button.btn', { type: 'button' }, '차단 풀기'); x.onclick = busy(x, e2, async () => { await api('users/' + u.id + '/block', { on: false }); bl.users = bl.users.filter((y) => y !== u); draw(); }); return h('div.between', { style: 'padding:6px 0' }, u.name, x); }) : [h('p.sub', null, '차단한 회원이 없습니다.')]));
+  draw();
+  show('계정', false, h('p.sub', null, '로그인 이메일: ' + C.me.email), form, h('section', null, h('h2', null, '차단한 회원'), list), sent.reports.length ? h('section', null, h('h2', null, '내가 보낸 신고와 이의'), h('ul.cards', null, sent.reports.map((r) => h('li', { style: 'padding:10px 0;border-bottom:1px solid var(--line)' }, h('div.between', null, h('span', null, r.reason), h('span.tag', null, r.done ? '확인 완료' : '확인 중')), h('p.sub', null, (r.title ? r.title + ', ' : '') + ago(r.at)), r.answer ? h('p.pre', null, '답변: ' + r.answer) : null)))) : null, h('section.col', null, h('h2', { style: 'margin:0' }, '내 정보'), h('div.row', null, h('a.btn', { href: '/api/export', download: 'my-data.json' }, '내 정보 내려받기'), out)),
+    h('section.line.col', null, h('h2', { style: 'margin:0' }, '탈퇴'), h('p.sub', null, '올린 물건과 사진, 이메일과 이름이 바로 지워지고 되돌릴 수 없습니다. 이미 보낸 메시지는 상대의 대화에 이름 없이 남습니다.'), h('div', null, twice('탈퇴하기', '한 번 더 누르면 탈퇴합니다', async () => { await api('leave', {}); await refresh(); show('탈퇴했습니다', false, h('p', null, '가입하지 않아도 물건은 계속 볼 수 있습니다.'), h('a.btn.main', { href: '#/' }, '목록으로 가기')); }, e2))), e2);
+}
+
+function vAppeal(g, id) {
+  const err = errBox(), b = h('button.btn.main', { type: 'submit' }, '이의 보내기'), why = h('textarea', { rows: 5, maxLength: 2000 });
+  const form = h('form.col', null, field('조치가 잘못되었다고 생각하는 이유', why), err, b);
+  form.onsubmit = busy(b, err, async () => { await api('appeal', { item: id, text: why.value }); show('이의를 받았습니다', false, h('p', null, '운영자가 다시 확인합니다. 답변은 계정 화면에서 볼 수 있습니다.'), h('a.btn.main', { href: '#/account' }, '계정으로 가기')); });
+  show('이의 제기', false, form);
+}
+
+// 운영자
+const admTabs = (on) => h('div.chips', null, [['#/admin', '처리할 신고'], ['#/admin/done', '처리한 신고'], ['#/admin/users', '회원'], ['#/admin/log', '기록']].map(([to, n]) => h('a.btn', { href: to, 'aria-current': to === on ? 'page' : null }, n)));
+const li = (...k) => h('li', { style: 'padding:12px 0;border-bottom:1px solid var(--line)' }, ...k);
+async function aList(g, done) {
+  const d = await api('admin/reports' + (done ? '?done=1' : ''));
+  if (g !== gen) return;
+  show('운영: 신고', false, admTabs(done ? '#/admin/done' : '#/admin'), d.reports.length ? h('ul.cards', null, d.reports.map((r) => li(h('div.between', null, h('a', { href: '#/admin/report/' + r.id, style: 'font-weight:600;padding:8px 0' }, r.reason), r.appeal ? h('span.tag', null, '이의') : null), h('p', null, r.name + (r.title ? ', ' + r.title : '')), h('p.sub', null, ago(r.at) + (r.result ? ', ' + r.result : ''))))) : h('p.sub', null, done ? '처리한 신고가 없습니다.' : '처리할 신고가 없습니다.'));
+}
+const facts = (p) => h('div.line', null, h('a', { href: '#/admin/user/' + p.id, style: 'font-weight:600;padding:8px 0;display:inline-block' }, p.name), p.ban ? h('p.err', null, '정지 중 (' + until(p.ban) + '): ' + p.ban.reason) : null, h('p.sub', null, '신고받은 횟수 ' + p.reported + ', 지난 조치 ' + p.hits));
+const DAYS = [[0, '정지하지 않음'], [7, '7일 정지'], [30, '30일 정지'], [-1, '기한 없이 정지']];
+async function aReport(g, id) {
+  const d = await api('admin/reports/' + id);
+  if (g !== gen) return;
+  const err = errBox(), b = h('button.btn.main', { type: 'submit' }, '처리하기'), why = h('textarea', { rows: 3, maxLength: 500 }), talk = h('div');
+  const see = h('button.btn', { type: 'button' }, '두 사람의 대화 보기 (기록이 남습니다)');
+  see.onclick = busy(see, err, async () => { const c = await api('admin/reports/' + id + '/chat', {}); talk.replaceChildren(h('div.line.col', null, c.messages.map((m) => h('div', null, h('p.sub', null, m.name + (m.about ? ' (신고된 회원)' : ' (신고한 회원)') + ', ' + m.title), h('p.pre', null, m.text))))); see.hidden = true; });
+  let form = null;
+  if (!d.done) {
+    const hide = d.item && !d.item.removed && !d.item.hidden ? check('이 글 숨기기', false) : null, days = select(DAYS, 0), same = d.same ? check('같은 대상에 대한 다른 신고 ' + d.same + '건도 함께 처리', true) : null;
+    const undo = check(d.item ? '글을 다시 보이게 합니다' : '정지를 풉니다', false);
+    form = h('form.line.col', null, h('h2', { style: 'margin:0' }, '조치'), d.appeal ? undo : [hide, d.about.gone || d.about.admin ? null : field('회원 정지', days), same],
+      field(d.appeal ? '회원에게 보낼 답변' : '회원에게 보일 이유', why, d.appeal ? '' : '글을 숨기거나 회원을 정지할 때 씁니다. 누가 신고했는지 드러나지 않게 써 주세요.'), b);
+    const name = () => {
+      const acts = d.appeal ? [undo.input.checked ? '조치 풀기' : '조치 유지하기'] : [hide && hide.input.checked && '글 숨기기', +days.value && DAYS.find((x) => x[0] === +days.value)[1] + '하기'].filter(Boolean);
+      b.textContent = acts.length ? acts.join(', ') : '조치 없이 신고 닫기';
+    };
+    form.addEventListener('change', name); name();
+    form.onsubmit = busy(b, err, async () => {
+      await api('admin/reports/' + id + '/resolve', d.appeal ? { undo: undo.input.checked, reason: why.value } : { hide: !!(hide && hide.input.checked), days: +days.value, same: !!(same && same.input.checked), reason: why.value });
+      await refresh(); toast('처리했습니다.'); go('#/admin');
+    });
+  }
+  show(d.reason, false, admTabs(''), h('p.sub', null, '#' + id + ', ' + ago(d.at) + ', 보낸 회원: ' + d.from.name), d.text ? h('p.pre', null, d.text) : h('p.sub', null, '자세한 내용을 쓰지 않았습니다.'),
+    h('section', null, h('h2', null, d.appeal ? '이의를 낸 회원' : '신고된 회원'), facts(d.about)),
+    d.snap ? h('section.line', null, h('h2', null, '신고할 때의 글'), h('strong', null, d.snap.title + ', ' + money(d.snap.price)), h('p.pre', null, d.snap.descr), !d.item || d.item.removed ? h('p.sub', null, '지금은 지워진 글입니다.') : h('a', { href: '#/item/' + d.item.id, style: 'display:inline-block;padding:10px 0' }, d.item.hidden ? '지금 글 보기 (숨김)' : '지금 글 보기')) : null,
+    d.talked ? [see, talk] : null, d.done ? h('p.box', null, '처리 결과: ' + d.result + (d.answer ? '. 답변: ' + d.answer : '')) : form, err);
+}
+async function aUsers(g) {
+  const q = h('input', { type: 'search', 'aria-label': '이름이나 이메일', placeholder: '이름이나 이메일' }), list = h('ul.cards');
+  let t = 0, n = 0;
+  const load = async () => { const k = ++n, d = await api('admin/users?q=' + encodeURIComponent(q.value)); if (k === n) list.replaceChildren(...(d.users.length ? d.users.map((u) => li(facts(u), h('p.sub', null, u.email))) : [li('찾는 회원이 없습니다.')])); };
+  q.oninput = () => { clearTimeout(t); t = setTimeout(() => load().catch((e) => toast(e.message)), 250); };
+  await load();
+  if (g === gen) show('운영: 회원', false, admTabs('#/admin/users'), q, list);
+}
+async function aUser(g, id) {
+  const d = await api('admin/users/' + id);
+  if (g !== gen) return;
+  const err = errBox(), why = h('textarea', { rows: 2, maxLength: 500 }), days = select(d.ban ? [[0, '정지 풀기'], ...DAYS.slice(1)] : DAYS.slice(1), d.ban ? 0 : 7), b = h('button.btn.main', { type: 'submit' }, '저장하기');
+  const form = h('form.line.col', null, h('h2', { style: 'margin:0' }, '이용 정지'), field('기간', days), field('회원에게 보일 이유', why), b);
+  form.onsubmit = busy(b, err, async () => { await api('admin/users/' + id + '/ban', { days: +days.value, reason: why.value }); toast('저장했습니다.'); route(); });
+  const item = (i) => {
+    const w = h('input', { maxLength: 500, 'aria-label': i.title + ': 이유', placeholder: '이유' }), x = h('button.btn', { type: 'button' }, i.hidden != null ? '다시 보이게 하기' : '숨기기');
+    x.onclick = busy(x, err, async () => { await api('admin/items/' + i.id + '/hide', { on: i.hidden == null, reason: w.value }); toast('저장했습니다.'); route(); });
+    return card(i, h('div.col', { style: 'padding:10px 0 16px' }, i.hidden != null ? h('p.err', null, '숨김: ' + i.hidden) : null, h('div.row', { style: 'flex-wrap:nowrap' }, h('div.grow', null, w), x)));
+  };
+  show(d.name, false, admTabs(''), h('dl', null, [['이메일', d.email || '없음'], ['동네', d.area], ['가입', new Date(d.since * 1000).toLocaleDateString('ko-KR')], ['신고받은 횟수', d.reported], ['지난 조치', d.hits], ['상태', d.gone ? '탈퇴' : d.admin ? '운영자' : d.ban ? '정지 중 (' + until(d.ban) + '): ' + d.ban.reason : '이용 중']].map(([k, v]) => [h('dt', null, k), h('dd', null, String(v))])),
+    err, d.gone || d.admin ? null : form, h('section', null, h('h2', null, '올린 물건 ' + d.items.length + '개'), h('ul.cards', null, d.items.map(item))));
+}
+async function aLog(g) {
+  const d = await api('admin/log');
+  if (g === gen) show('운영: 기록', false, admTabs('#/admin/log'), h('p.sub', null, '운영자가 한 일이 모두 남습니다. 이 화면에서는 지울 수 없습니다.'), h('ul.cards', null, d.log.map((l) => li(h('strong', null, l.what), h('p', null, l.name + (l.title ? ', ' + l.title : '') + (l.report ? ', 신고 #' + l.report : '')), l.reason ? h('p.pre', null, '이유: ' + l.reason) : null, h('p.sub', null, l.admin + ', ' + new Date(l.at * 1000).toLocaleString('ko-KR'))))));
+}
+
+const ROUTES = [[/^$/, vList], [/^item\/(\d+)$/, vItem], [/^bundle\/(\d+)$/, async (g, id) => { const u = await api('users/' + id); if (g === gen) vList(g, id, u.name); }], [/^user\/(\d+)$/, vUser], [/^login$/, vLogin], [/^join$/, vJoin],
+  [/^post$/, vPost, 1], [/^edit\/(\d+)$/, vPost, 1], [/^chats$/, vChats, 1], [/^chat\/(\d+)$/, vChat, 1], [/^mine$/, vMine, 1], [/^account$/, vAccount, 1], [/^report\/(item|user)\/(\d+)$/, vReport, 1], [/^appeal(?:\/(\d+))?$/, vAppeal, 1],
+  [/^admin$/, (g) => aList(g), 2], [/^admin\/done$/, (g) => aList(g, true), 2], [/^admin\/report\/(\d+)$/, aReport, 2], [/^admin\/users$/, aUsers, 2], [/^admin\/user\/(\d+)$/, aUser, 2], [/^admin\/log$/, aLog, 2]];
+async function route() {
+  const g = ++gen, path = location.hash.replace(/^#\/?/, '');
+  try {
+    if (!C) await refresh(); else drawNav();
+    for (const [rx, fn, auth] of ROUTES) {
+      const m = rx.exec(path);
+      if (!m) continue;
+      if (auth && !C.me) { want = location.hash; location.replace('#/login'); return; }
+      if (auth === 2 && !C.me.admin) break;
+      return await fn(g, ...m.slice(1).map((x) => (/^\d+$/.test(x) ? +x : x)));
+    }
+    show('없는 화면입니다', false, h('a.btn.main', { href: '#/' }, '목록으로 가기'));
+  } catch (e) { if (g === gen) show('열지 못했습니다', false, h('p', { role: 'alert' }, e.message), h('a.btn.main', { href: '#/' }, '목록으로 가기')); }
+}
+// 물건을 보고 돌아왔을 때 보던 자리로 갑니다.
+addEventListener('click', (e) => { if (e.target.closest && e.target.closest('a.card') && /^(#\/)?$/.test(location.hash)) listScroll = scrollY; });
+addEventListener('hashchange', route);
+setInterval(() => { if (C && C.me && !document.hidden) refresh().catch(() => {}); }, 20000);
+route();
