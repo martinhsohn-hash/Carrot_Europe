@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>파리 병원비 미리 보기</title>
+<style>
+:root{--bg:#fff;--ink:#16202a;--sub:#55616d;--line:#d9dfe5;--ac:#0f5bd7;--soft:#f3f6f9;--warn:#8a4b00;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#12171c;--ink:#e9eef3;--sub:#a5b0bb;--line:#333d47;--ac:#7fb0ff;--soft:#1b2229;--warn:#f0b46a}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",sans-serif;word-break:keep-all;overflow-wrap:anywhere}
+main{max-width:980px;margin:0 auto;padding:20px 16px 48px}
+h1{font-size:24px;margin:0 0 4px}h2{font-size:17px;margin:0 0 10px}
+p{margin:0 0 10px}.sub{color:var(--sub);font-size:14px}
+.grid{display:grid;gap:28px;margin-top:20px}
+@media(min-width:820px){.grid{grid-template-columns:1fr 1fr}.out{position:sticky;top:16px;align-self:start}}
+label,legend{display:block;font-weight:600;font-size:15px;margin-bottom:6px}
+.f{margin:0 0 18px;border:0;padding:0;min-width:0}
+select,input{width:100%;min-height:48px;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--sub);border-radius:8px;padding:0 12px}
+.ch{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.ch button{min-height:44px;font:inherit;font-size:14px;color:inherit;background:var(--soft);border:1px solid var(--line);border-radius:8px;padding:0 12px;cursor:pointer}
+.ch button[aria-pressed=true]{border-color:var(--ac);color:var(--ac);font-weight:600}
+:focus-visible{outline:3px solid var(--ac);outline-offset:2px}
+.out{background:var(--soft);border-radius:12px;padding:18px}
+.big{font-size:38px;font-weight:700;line-height:1.2;margin:2px 0 12px;font-variant-numeric:tabular-nums}
+table{width:100%;border-collapse:collapse;font-size:15px}
+td,th{padding:9px 4px;border-top:1px solid var(--line);text-align:left;vertical-align:top;font-weight:400}
+td:last-child,thead th:last-child{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+thead th{font-size:13px;color:var(--sub);border-top:0}
+tr.sum>*{font-weight:700}
+.note{color:var(--warn);font-size:14px;margin-top:12px}
+.arr td,.arr th{text-align:right;font-variant-numeric:tabular-nums}.arr th:first-child{text-align:left}.arr tr>:nth-child(2){font-weight:700}
+section{margin-top:32px}li{margin-bottom:6px}ul{padding-left:20px;margin:0}a{color:var(--ac)}
+details{border-top:1px solid var(--line)}details:last-of-type{border-bottom:1px solid var(--line)}summary{min-height:48px;padding:12px 0;font-weight:600;cursor:pointer}details>*:not(summary){margin-bottom:14px}
+</style>
+</head>
+<body>
+<main>
+<h1>파리 병원비 미리 보기</h1>
+<p class="sub">진료실에서 받는 진료 한 번의 비용을 어림합니다. 18세 이상, 프랑스 공보험 기준이며 시험판입니다.</p>
+<div class="grid">
+<form id="f">
+<div class="f"><label for="sp">어느 과에 가나요?</label><select id="sp"></select></div>
+<div class="f"><label for="se">의사의 섹터</label><select id="se">
+<option value="1">섹터 1 (정해진 금액만 받음)</option>
+<option value="o">섹터 2, OPTAM 가입 (추가 금액을 절제)</option>
+<option value="l">섹터 2, OPTAM 미가입 (금액을 스스로 정함)</option>
+<option value="n">비협약 (공보험과 계약하지 않음)</option></select>
+<p class="sub" id="cnt" style="margin:8px 0 0"></p></div>
+<div class="f"><label for="ro">어떻게 가나요?</label><select id="ro"></select></div>
+<div class="f"><label for="fee">진료비 (€)</label><input id="fee" inputmode="decimal" autocomplete="off" aria-describedby="feen"><div class="ch" id="chips"></div><p class="sub" id="feen" style="margin:8px 0 0"></p></div>
+<div class="f"><label for="ss">프랑스 공보험</label><select id="ss"><option value="1">있음 (환급 계좌까지 등록됨)</option><option value="0">아직 없음</option></select></div>
+<div class="f" id="mub"><label for="mu">뮤추엘의 진료비 보장</label><select id="mu">
+<option value="0">뮤추엘 없음</option><option value="100" selected>100 %</option><option value="125">125 %</option><option value="150">150 %</option><option value="200">200 %</option><option value="300">300 %</option></select>
+<p class="sub" style="margin:8px 0 0">보장표의 consultations 줄에서 % BR 또는 % BRSS를 찾으세요. 공보험 환급을 포함한 비율입니다.</p></div>
+</form>
+<div class="out" aria-live="polite">
+<h2>결국 내가 내는 돈</h2><div class="big" id="me"></div>
+<table><tbody id="rows"></tbody></table>
+<p class="sub" id="desk" style="margin-top:12px"></p><div class="note" id="note"></div>
+</div>
+</div>
+<section><h2 id="cmph"></h2><table><thead><tr><th>의사의 섹터</th><th>흔한 진료비</th><th>내가 내는 돈</th></tr></thead><tbody id="cmp"></tbody></table><p class="sub" style="margin-top:8px">위에서 고른 가는 방법과 보험으로 계산했습니다. 흔한 진료비는 중간값입니다.</p></section>
+<section><h2 id="arrh"></h2><p class="sub" id="arrs"></p><div class="ch" style="margin:0 0 10px"><button type="button" id="o0" aria-pressed="true">섹터 1 많은 순</button><button type="button" id="o1" aria-pressed="false">구 번호 순</button></div>
+<table class="arr"><thead><tr><th>구</th><th>섹터 1</th><th>OPTAM 가입</th><th>미가입</th></tr></thead><tbody id="arr"></tbody></table><p class="sub" style="margin-top:8px">여러 구에서 진료하는 의사는 구마다 셌습니다. 비협약 의사는 뺐습니다. 새 환자를 받는지는 자료에 없습니다.</p></section>
+<section>
+<details><summary>어떻게 계산하나요?</summary><ul>
+<li>공보험은 진료비 전체가 아니라 기준 금액의 70 %를 돌려줍니다. 주치의를 거치지 않으면 30 %입니다.</li>
+<li>공보험 환급에서 진료마다 2 €를 뺍니다. 뮤추엘도 이 2 €는 내주지 않습니다. 한 사람이 1년에 내는 한도는 70 €입니다.</li>
+<li>뮤추엘은 대부분 가입하는 '책임 계약'을 기준으로 합니다. OPTAM 미가입 의사의 추가 금액은 기준 금액의 100 %까지만 내줍니다.</li>
+<li>주치의를 거치지 않으면 뮤추엘이 기준 금액의 30 %만 내주고 추가 금액은 내주지 않는다고 보았습니다. 추가 금액은 계약마다 다를 수 있습니다.</li></ul></details>
+<details><summary>이 계산에 없는 것</summary><ul>
+<li>임신 6개월 이후, 장기 질환(ALD), CSS, AME 가입자는 덜 내거나 내지 않을 수 있습니다.</li>
+<li>검사, 시술, 약값, 입원, 왕진, 야간과 휴일 진료, 원격 진료는 들어 있지 않습니다.</li>
+<li>소아과와 18세 미만은 계산이 달라 뺐습니다.</li>
+<li>산부인과와 안과는 정해진 진료라면 소개 없이 가도 주치의를 거친 것으로 봅니다. 이때 기준 금액이 몇 유로 낮을 수 있습니다.</li>
+<li>심장내과는 심장 전문 진료(CSC)를 기준으로 했습니다. 일반 진료로 청구하면 기준 금액이 더 낮습니다.</li></ul></details>
+<details><summary>자료 출처</summary><ul>
+<li>기준 금액: <a href="https://www.ameli.fr/medecin/exercice-liberal/facturation-remuneration/consultations-actes/tarifs/tarifs-conventionnels-medecins-generalistes-specialistes">ameli 진료 수가표</a> (2026년 12월 3일). 섹터 2 미가입 의사의 전문의 기준 금액은 <a href="https://www.service-public.gouv.fr/particuliers/vosdroits/F1069">Service-Public</a> (2024년 12월)</li>
+<li>2 € 부담금: <a href="https://www.ameli.fr/assure/remboursements/reste-charge/participation-forfaitaire-2-euros">ameli</a> (2026년 12월 22일)</li>
+<li>의사 수: <a href="https://www.data.gouv.fr/datasets/annuaire-sante-ameli">Annuaire santé Ameli</a> (2026년 12월 28일). 같은 의사는 한 번만 셌습니다. 진료 금지 상태인 의사, 침술 등 다른 진료만 하는 의사, 한 주소에 전화번호 없이 10명 이상 몰려 등록된 일반의는 실제 진료실이 아닌 것으로 보고 뺐습니다.</li>
+<li>흔한 진료비: <a href="https://www.data.gouv.fr/datasets/annuaire-et-localisation-des-professionnels-de-sante-en-ile-de-france">일드프랑스 지역 의료인 자료</a> (2025년 7월)의 파리분. 이후 공개 자료에는 의사별 진료비가 없어 지금은 더 비쌀 수 있습니다.</li></ul>
+<p class="sub" style="margin-top:10px">의사 이름과 연락처는 담지 않았습니다. 예약할 때 정확한 진료비를 꼭 물어보세요.</p></details>
+</section>
+</main>
+<script>
+'use strict';
+// arr: 1구부터 20구까지 [섹터1, OPTAM, 미가입, 비협약]
+// n: 전체, 섹터1, OPTAM, 미가입, 비협약 / fee, apc: [자료 수, 25%, 중간, 75%]
+const SPEC = {"gp":{"ko":"일반의","fr":"généraliste","n":[1932,1323,152,297,160],"fee":{"o":[167,30,40,45],"l":[172,45,60,80]},"apc":null,"arr":[[18,5,8,5],[14,2,2,3],[36,5,4,3],[11,5,3,4],[41,7,16,5],[25,5,17,4],[22,9,17,18],[55,5,34,31],[49,8,14,9],[39,6,5,2],[111,11,11,2],[87,8,11,3],[127,6,5,1],[77,9,15,8],[139,17,35,4],[98,17,69,33],[94,13,40,24],[94,3,9,1],[138,11,2,3],[138,2,1,3]]},"derm":{"ko":"피부과","fr":"dermatologue","n":[380,47,11,299,23],"fee":{"o":[5,70,80,80],"l":[145,70,80,90]},"apc":{"o":[5,70,80,100],"l":[114,75,85,100]},"arr":[[0,0,0,1],[2,1,8,2],[1,1,7,1],[0,0,4,0],[1,0,5,1],[3,0,22,2],[3,0,40,1],[3,0,38,6],[1,0,26,2],[0,3,8,0],[4,1,12,0],[6,0,13,0],[2,1,9,0],[1,1,16,0],[4,0,25,0],[6,1,45,7],[2,2,30,2],[3,0,4,0],[1,1,2,0],[5,0,9,0]]},"opht":{"ko":"안과","fr":"ophtalmologue","n":[468,35,48,383,2],"fee":{"o":[12,50,65,70],"l":[158,50,70,80]},"apc":{"o":[5,70,80,95],"l":[53,80,84,97]},"arr":[[1,4,11,0],[0,0,6,0],[0,0,2,0],[0,0,9,0],[0,6,44,1],[1,3,24,0],[1,5,41,0],[5,4,34,0],[0,2,12,1],[1,1,3,0],[2,3,28,0],[2,1,37,0],[4,7,18,0],[1,11,44,0],[3,5,50,0],[6,14,105,1],[2,2,35,0],[3,0,6,0],[6,3,32,0],[1,1,3,0]]},"gyn":{"ko":"산부인과","fr":"gynécologue","n":[611,36,22,552,1],"fee":{"o":[18,50,65,70],"l":[296,70,90,100]},"apc":{"o":[11,60,65,80],"l":[123,80,100,110]},"arr":[[0,0,3,0],[0,0,3,0],[0,0,13,0],[0,1,6,0],[2,0,15,0],[2,2,37,0],[1,0,50,1],[1,2,40,0],[0,0,44,0],[1,0,7,0],[1,3,26,0],[3,3,24,0],[2,1,17,0],[3,1,29,0],[4,2,85,0],[6,2,146,1],[7,4,119,0],[4,2,15,0],[1,0,2,0],[4,1,10,0]]},"orl":{"ko":"이비인후과","fr":"ORL","n":[216,19,18,176,3],"fee":{"o":[7,40,50,50],"l":[65,70,75,85]},"apc":{"o":[9,68,75,80],"l":[63,75,80,97]},"arr":[[0,2,11,0],[0,1,2,0],[0,0,1,0],[0,0,3,0],[3,2,13,0],[0,0,6,1],[0,2,10,0],[1,0,21,0],[1,2,8,0],[1,0,6,0],[2,0,6,0],[3,1,6,0],[1,0,8,0],[0,1,9,0],[2,3,27,0],[1,4,28,2],[2,0,20,0],[1,0,5,0],[3,1,6,0],[0,3,4,0]]},"card":{"ko":"심장내과","fr":"cardiologue","n":[431,122,122,185,2],"fee":{"o":[39,51,70,90],"l":[54,85,100,120]},"apc":{"o":[40,55,70,80],"l":[54,70,90,100]},"arr":[[1,1,0,1],[1,0,4,0],[0,0,0,0],[2,2,16,0],[14,6,4,0],[1,3,4,1],[3,0,14,0],[16,19,36,1],[3,9,9,0],[2,5,5,0],[3,3,17,0],[8,8,10,0],[15,31,10,0],[25,21,29,0],[17,28,44,0],[17,4,38,1],[7,1,22,0],[2,9,5,0],[5,1,1,0],[3,3,6,0]]},"gast":{"ko":"소화기내과","fr":"gastro-entérologue","n":[191,28,14,149,0],"fee":{"o":[8,50,60,70],"l":[69,60,80,90]},"apc":{"o":[15,60,70,80],"l":[73,80,85,100]},"arr":[[4,1,4,0],[1,0,2,0],[0,0,0,0],[0,0,5,0],[3,1,15,0],[1,0,6,0],[0,1,25,0],[3,1,13,0],[0,0,10,0],[1,0,1,0],[6,2,15,0],[2,3,5,0],[4,4,19,0],[4,2,9,0],[3,2,17,0],[8,2,42,0],[3,0,10,0],[1,0,3,0],[2,0,1,0],[0,0,2,0]]},"rhum":{"ko":"류마티스·관절","fr":"rhumatologue","n":[141,9,7,124,1],"fee":{"o":[8,60,60,70],"l":[75,70,80,100]},"apc":{"o":[9,65,73,90],"l":[62,80,90,110]},"arr":[[0,0,1,0],[0,0,0,0],[0,0,0,0],[0,0,0,0],[0,1,14,0],[0,0,4,0],[0,0,8,0],[0,0,11,0],[0,0,4,0],[0,1,2,0],[2,1,9,0],[0,0,5,0],[1,1,6,0],[1,1,8,0],[2,0,8,0],[0,1,24,1],[2,0,23,0],[0,1,1,0],[0,0,4,0],[1,0,0,0]]},"psy":{"ko":"정신과","fr":"psychiatre","n":[1396,330,119,905,42],"fee":{"o":[88,65,80,90],"l":[556,80,100,120]},"apc":{"o":null,"l":[18,100,120,130]},"arr":[[8,2,15,2],[7,5,5,0],[7,4,26,2],[18,8,47,1],[25,11,62,1],[28,6,85,3],[11,6,73,1],[6,7,44,7],[9,1,51,1],[19,8,21,1],[22,5,67,3],[26,11,56,4],[25,11,42,0],[26,8,59,1],[34,8,55,4],[24,8,102,9],[14,2,80,2],[10,2,13,0],[3,1,7,0],[8,5,10,0]]},"neur":{"ko":"신경과","fr":"neurologue","n":[117,16,28,70,3],"fee":{"o":null,"l":[22,90,100,120]},"apc":{"o":[6,90,100,100],"l":[21,100,100,130]},"arr":[[0,0,11,0],[0,0,0,0],[0,0,0,0],[1,1,3,0],[2,1,3,0],[2,0,3,0],[0,1,3,0],[0,2,2,0],[0,0,5,0],[2,1,1,0],[1,5,0,0],[1,0,1,0],[1,5,3,0],[0,3,2,0],[1,3,9,0],[2,5,15,3],[2,0,14,0],[2,0,1,0],[0,2,0,0],[0,2,0,0]]}};
+// 기준 금액. ref: 섹터1과 OPTAM 경로 안, out: 경로 밖, lib: 섹터2 미가입, apc: 소견 진료
+const BASE = { gp: { ref: 30, out: 30, lib: 23 }, psy: { ref: 57, out: 52, lib: 42.5, apc: 67.5 }, neur: { ref: 57, out: 52, lib: 42.5, apc: 67.5 }, gyn: { ref: 40, out: 35, lib: 23, apc: 60 }, card: { ref: 52.5, out: 47.73, lib: 47.73, apc: 60 } };
+const CS = { ref: 31.5, out: 26.5, lib: 23, apc: 60 };
+const SECT = { 1: '섹터 1', o: '섹터 2, OPTAM 가입', l: '섹터 2, OPTAM 미가입', n: '비협약' };
+const $ = (i) => document.getElementById(i), cent = (x) => Math.round(x * 100) / 100;
+const eur = (x) => x.toLocaleString('ko-KR', { minimumFractionDigits: x % 1 ? 2 : 0, maximumFractionDigits: 2 }) + ' €';
+
+function baseOf(sp, se, ro) {
+  const b = BASE[sp] || CS;
+  return se === 'n' ? 0 : ro === 'apc' ? b.apc : se === 'l' ? b.lib : ro === 'out' ? b.out : b.ref;
+}
+// 진료비 한 번을 공보험, 뮤추엘, 본인으로 나눕니다.
+function calc({ sp, se, ro, fee, ss, mu }) {
+  const br = Math.min(baseOf(sp, se, ro), fee), out = ro === 'out';
+  const gross = ss ? br * (out ? 0.3 : 0.7) : 0, flat = Math.min(2, gross), sec = cent(gross - flat);
+  let mut = 0;
+  if (ss && mu && br) {
+    if (out) mut = br * 0.3;
+    else mut = Math.max(0, Math.min(fee, br * Math.min(mu, se === 'l' ? 200 : 999) / 100) - gross);
+  }
+  mut = cent(mut);
+  return { br, sec, mut, flat: cent(flat), me: cent(fee - sec - mut) };
+}
+const stat = (sp, se, ro) => (se === 'o' || se === 'l') ? ((ro === 'apc' ? SPEC[sp].apc : SPEC[sp].fee) || {})[se] || null : null;
+const usual = (sp, se, ro) => { const t = stat(sp, se, ro); return se === '1' ? baseOf(sp, se, ro) : t ? Math.max(t[2], baseOf(sp, se, ro)) : null; };
+function cell(r, a, cls) { const tr = document.createElement('tr'); if (cls) tr.className = cls; a.forEach((x, i) => { const c = document.createElement(i ? 'td' : 'th'); if (!i) c.scope = 'row'; c.textContent = x; tr.append(c); }); r.append(tr); }
+
+function routes() {
+  const gp = $('sp').value === 'gp', old = $('ro').value;
+  const o = gp ? [['ref', '내 주치의에게 갑니다'], ['out', '주치의가 아니거나, 주치의를 정하지 않았습니다']] : [['ref', '주치의 소개로 계속 다니거나 진료받습니다'], ['apc', '주치의가 부탁한 전문의 소견을 한 번 받습니다'], ['out', '주치의를 거치지 않고 갑니다']];
+  $('ro').replaceChildren(...o.map(([v, t]) => new Option(t, v)));
+  if (o.some((x) => x[0] === old)) $('ro').value = old;
+}
+function fees() {
+  const sp = $('sp').value, se = $('se').value, ro = $('ro').value, t = stat(sp, se, ro), u = usual(sp, se, ro), s = SPEC[sp];
+  $('cnt').textContent = `파리의 ${s.ko} ${s.n[0].toLocaleString()}명 중 섹터 1은 ${s.n[1].toLocaleString()}명, OPTAM 가입 ${s.n[2].toLocaleString()}명, 미가입 ${s.n[3].toLocaleString()}명, 비협약 ${s.n[4].toLocaleString()}명입니다.`;
+  $('fee').value = u === null ? '' : String(u).replace('.', ',');
+  const c = t ? [['낮은 편', t[1]], ['중간', t[2]], ['높은 편', t[3]]].filter((x, i, a) => a.findIndex((y) => y[1] === x[1]) === i) : [];
+  $('chips').replaceChildren(...c.map(([n, v]) => { const b = document.createElement('button'); b.type = 'button'; b.dataset.v = v; b.textContent = n + ' ' + eur(v); b.onclick = () => { $('fee').value = v; draw(); }; return b; }));
+  $('feen').textContent = se === '1' ? '정해진 금액입니다.' + (ro === 'out' ? ' 주치의를 거치지 않으면 섹터 1 전문의도 더 받을 수 있습니다.' : '') : t ? `파리 자료 ${t[0]}건(2025년 7월)에서 나온 금액입니다.` + (t[0] < 20 ? ' 자료가 적어 참고만 하세요.' : '') : '파리 자료가 부족합니다. 예약할 때 들은 금액을 넣어 주세요.';
+}
+const read = () => { const v = $('fee').value.trim().replace(',', '.'); return /^\d{1,4}(\.\d{1,2})?$/.test(v) ? +v : null; };
+let byNo = false;
+function arrs() {
+  const s = SPEC[$('sp').value], L = s.arr.map((v, i) => [i + 1, v]), none = L.filter((x) => !x[1][0]).length;
+  if (!byNo) L.sort((a, b) => b[1][0] - a[1][0] || b[1][1] - a[1][1] || a[0] - b[0]);
+  $('arrh').textContent = `${s.ko}: 어느 구에 섹터 1 의사가 많을까요?`;
+  $('arrs').textContent = none ? `파리 20개 구 중 ${none}개 구에는 섹터 1 의사가 없습니다.` : '파리 20개 구에 모두 섹터 1 의사가 있습니다.';
+  $('arr').replaceChildren(); L.forEach(([n, v]) => cell($('arr'), [n + '구', v[0], v[1], v[2]]));
+  $('o0').setAttribute('aria-pressed', !byNo); $('o1').setAttribute('aria-pressed', byNo);
+}
+function draw() {
+  const a = { sp: $('sp').value, se: $('se').value, ro: $('ro').value, ss: $('ss').value === '1', mu: +$('mu').value }, fee = read();
+  $('mub').hidden = !a.ss; $('rows').replaceChildren(); $('desk').textContent = $('note').textContent = '';
+  document.querySelectorAll('#chips button').forEach((b) => b.setAttribute('aria-pressed', +b.dataset.v === fee));
+  if (fee === null) { $('me').textContent = '진료비를 넣어 주세요'; $('me').style.fontSize = '20px'; } else {
+    const r = calc({ ...a, fee }); $('me').style.fontSize = ''; $('me').textContent = eur(r.me);
+    cell($('rows'), ['진료비', eur(fee)]); cell($('rows'), ['공보험이 돌려주는 돈', '− ' + eur(r.sec)]); cell($('rows'), ['뮤추엘이 돌려주는 돈', '− ' + eur(r.mut)]); cell($('rows'), ['내가 내는 돈', eur(r.me)], 'sum');
+    const n = [];
+    if (a.se === 'n') n.push('비협약 의사는 공보험 환급이 거의 없어 0 €로 계산했습니다.');
+    else if (a.ss) $('desk').textContent = `환급의 기준 금액은 ${eur(r.br)}입니다. 보통 진료비 ${eur(fee)}를 먼저 내고 나중에 돌려받습니다.`;
+    if (a.ro === 'out' && a.ss && a.se !== 'n') n.push(`주치의를 거치면 공보험이 ${eur(cent(calc({ ...a, ro: 'ref', fee }).sec - r.sec))} 더 돌려줍니다.`);
+    if (!a.ss) n.push('공보험이 없으면 전액을 냅니다. 여행자 보험이나 유학생 보험의 보장은 따로 확인하세요.');
+    $('note').textContent = n.join(' ');
+  }
+  arrs();
+  $('cmph').textContent = `${SPEC[a.sp].ko}: 섹터에 따라 얼마나 다를까요?`; $('cmp').replaceChildren();
+  for (const se of ['1', 'o', 'l']) { const u = usual(a.sp, se, a.ro); cell($('cmp'), [SECT[se], u === null ? '자료 부족' : eur(u), u === null ? '-' : eur(calc({ ...a, se, fee: u }).me)]); }
+}
+$('sp').append(...Object.entries(SPEC).map(([k, s]) => new Option(`${s.ko} (${s.fr})`, k)));
+$('f').onsubmit = (e) => e.preventDefault();
+$('sp').onchange = () => { routes(); fees(); draw(); };
+$('se').onchange = $('ro').onchange = () => { fees(); draw(); };
+$('ss').onchange = $('mu').onchange = $('fee').oninput = draw;
+$('o0').onclick = () => { byNo = false; arrs(); }; $('o1').onclick = () => { byNo = true; arrs(); };
+routes(); fees(); draw();
+</script>
+</body>
+</html>

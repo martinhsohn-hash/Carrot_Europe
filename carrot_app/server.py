@@ -32,10 +32,11 @@ AREAS = ['파리 %d구' % n for n in range(1, 21)] + ['불로뉴', '이시레물
 LANGS = ['한국어', '日本語', 'Français', 'English']
 REASONS = ['돈을 먼저 보내라고 합니다', '물건이 설명과 다릅니다', '팔 수 없는 물건입니다', '불쾌한 말을 합니다', '다른 문제입니다']
 STATIC = {'/': ('index.html', 'text/html; charset=utf-8'), '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
-          '/style.css': ('style.css', 'text/css; charset=utf-8')}
+          '/ja.js': ('ja.js', 'text/javascript; charset=utf-8'), '/style.css': ('style.css', 'text/css; charset=utf-8')}
 SESSION_DAYS = 30
 MAX_JSON, MAX_PHOTO, MAX_PHOTOS, PAGE = 64 * 1024, 3 * 1024 * 1024, 10, 24
 WRITE = threading.Lock()
+REVIEW_TIME = 14 * 86400  # 후기를 쓸 수 있는 기간
 FOREVER = 4102444800  # 기한 없는 정지
 
 SCHEMA = '''
@@ -58,11 +59,15 @@ CREATE INDEX IF NOT EXISTS messages_thread ON messages(thread, id);
 CREATE TABLE IF NOT EXISTS blocks(uid INTEGER NOT NULL, other INTEGER NOT NULL, PRIMARY KEY(uid, other));
 CREATE TABLE IF NOT EXISTS reports(id INTEGER PRIMARY KEY, uid INTEGER NOT NULL, other INTEGER NOT NULL, item INTEGER, reason TEXT NOT NULL, text TEXT NOT NULL, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS log(id INTEGER PRIMARY KEY, admin INTEGER NOT NULL, what TEXT NOT NULL, other INTEGER, item INTEGER, report INTEGER, reason TEXT NOT NULL, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS reviews(id INTEGER PRIMARY KEY, item INTEGER NOT NULL, author INTEGER NOT NULL, target INTEGER NOT NULL, score INTEGER NOT NULL, text TEXT NOT NULL,
+  created INTEGER NOT NULL, hidden INTEGER NOT NULL DEFAULT 0, hide_reason TEXT NOT NULL DEFAULT '', UNIQUE(item, author));
+CREATE INDEX IF NOT EXISTS reviews_target ON reviews(target);
 CREATE TABLE IF NOT EXISTS barred(hash TEXT PRIMARY KEY, until INTEGER NOT NULL);
 '''
 # 먼저 만든 자료에도 새 칸을 더합니다.
 ADD = [('users', 'admin', 'INTEGER NOT NULL DEFAULT 0'), ('users', 'banned', 'INTEGER NOT NULL DEFAULT 0'), ('users', 'ban_reason', "TEXT NOT NULL DEFAULT ''"),
        ('items', 'hidden', 'INTEGER NOT NULL DEFAULT 0'), ('items', 'hide_reason', "TEXT NOT NULL DEFAULT ''"),
+       ('items', 'buyer', 'INTEGER'), ('messages', 'sys', 'INTEGER NOT NULL DEFAULT 0'), ('reports', 'review', 'INTEGER'),
        ('reports', 'snap', "TEXT NOT NULL DEFAULT ''"), ('reports', 'done', 'INTEGER NOT NULL DEFAULT 0'), ('reports', 'result', "TEXT NOT NULL DEFAULT ''"), ('reports', 'answer', "TEXT NOT NULL DEFAULT ''")]
 
 
@@ -340,9 +345,14 @@ def own_item(c, me, iid):
     return r
 
 
+# 후기는 두 사람이 모두 썼거나 쓸 수 있는 기간이 끝난 뒤에 보입니다. 상대 후기를 보고 맞받아 쓰지 못하게 하기 위해서입니다.
+REVIEWS = 'FROM reviews r JOIN items i ON i.id=r.item WHERE r.target=? AND (r.author=? OR (r.hidden=0 AND (i.done_at<? OR (SELECT count(*) FROM reviews z WHERE z.item=r.item)=2)))'
+
+
 def person(c, uid):
     u = one(c, 'SELECT * FROM users WHERE id=?', uid)
-    return {'id': u['id'], 'name': u['name'], 'area': '' if u['deleted'] else u['area'], 'langs': [] if u['deleted'] else u['langs'].split(','),
+    v = one(c, 'SELECT count(*) n, coalesce(sum(r.score=3),0) good ' + REVIEWS, uid, 0, now() - REVIEW_TIME)
+    return {'reviews': v['n'], 'good': v['good'], 'id': u['id'], 'name': u['name'], 'area': '' if u['deleted'] else u['area'], 'langs': [] if u['deleted'] else u['langs'].split(','),
             'since': u['created'], 'gone': bool(u['deleted']), 'sold': one(c, 'SELECT count(*) n FROM items WHERE uid=? AND status=2 AND removed=0', uid)['n']}
 
 
@@ -396,11 +406,56 @@ def api_edit(h, c, me, b, iid):
 
 
 def api_status(h, c, me, b, iid):
-    own_item(c, me, iid)
+    r = own_item(c, me, iid)
     s = b.get('status')
     if s not in (0, 1, 2) or isinstance(s, bool):
         raise Err(400, '상태를 다시 골라 주세요.')
-    c.execute('UPDATE items SET status=?, done_at=? WHERE id=?', (s, now() if s == 2 else None, iid))
+    if s == r['status']:
+        return {}
+    if one(c, 'SELECT 1 FROM reviews WHERE item=?', iid):
+        raise Err(400, '후기가 있는 거래는 되돌릴 수 없습니다.')
+    buyer = None
+    if s == 2 and b.get('buyer') is not None:
+        buyer = num(b['buyer'])
+        t = [x for x in partners(c, iid) if x['id'] == buyer]
+        if not t:
+            raise Err(400, '이 물건으로 대화한 회원만 고를 수 있습니다.')
+        say(c, me, t[0]['thread'], '거래를 완료했습니다. 후기를 남겨 주세요.', 1)
+    c.execute('UPDATE items SET status=?, done_at=?, buyer=? WHERE id=?', (s, now() if s == 2 else None, buyer, iid))
+    return {}
+
+
+def partners(c, iid):
+    return [dict(x) for x in rows(c, """SELECT u.id, u.name, t.id thread FROM threads t JOIN users u ON u.id=t.buyer WHERE t.item=? AND u.deleted=0
+        AND EXISTS(SELECT 1 FROM messages m WHERE m.thread=t.id AND m.uid=t.buyer) ORDER BY t.id DESC""", iid)]
+
+
+def api_partners(h, c, me, q, iid):
+    return {'title': own_item(c, me, iid)['title'], 'users': partners(c, iid)}
+
+
+def deal(c, me, iid):
+    """내가 후기를 쓸 수 있는 거래. 아니면 None."""
+    r = one(c, 'SELECT * FROM items WHERE id=? AND status=2 AND buyer IS NOT NULL AND (uid=? OR buyer=?) AND done_at>?', iid, me['id'], me['id'], now() - REVIEW_TIME)
+    return None if not r or one(c, 'SELECT 1 FROM reviews WHERE item=? AND author=?', iid, me['id']) else r
+
+
+def api_deal(h, c, me, q, iid):
+    r = deal(c, me, iid)
+    if not r:
+        raise Err(404, '후기를 쓸 수 있는 거래가 아니거나 이미 썼습니다.')
+    return {'title': r['title'], 'name': name_of(c, r['buyer'] if r['uid'] == me['id'] else r['uid'])}
+
+
+def api_review(h, c, me, b, iid):
+    r = deal(c, me, iid)
+    if not r:
+        raise Err(400, '후기를 쓸 수 있는 거래가 아니거나 이미 썼습니다.')
+    s = b.get('score')
+    if s not in (1, 2, 3) or isinstance(s, bool):
+        raise Err(400, '거래가 어땠는지 골라 주세요.')
+    c.execute('INSERT INTO reviews(item,author,target,score,text,created) VALUES(?,?,?,?,?,?)',
+              (iid, me['id'], r['buyer'] if r['uid'] == me['id'] else r['uid'], s, text(b, 'text', '후기', 500, 0, True), now()))
     return {}
 
 
@@ -442,7 +497,10 @@ def api_mine(h, c, me, q):
     s = one(c, 'SELECT count(*) n, coalesce(sum(price),0) p FROM items WHERE uid=? AND status=2 AND done_at>=?', me['id'], y)
     mine = rows(c, 'SELECT i.*, %s, (SELECT count(*) FROM threads t WHERE t.item=i.id) chats FROM items i WHERE i.uid=? AND i.removed=0 ORDER BY i.id DESC' % FIRST, me['id'])
     liked = c.execute('SELECT i.*, %s FROM items i JOIN likes l ON l.item=i.id AND l.uid=:me WHERE i.removed=0%s ORDER BY i.id DESC' % (FIRST, SEEN), {'me': me['id'], 'now': now()}).fetchall()
-    return {'items': [dict(card(r), chats=r['chats'], hidden=r['hide_reason'] if r['hidden'] else None) for r in mine], 'liked': [card(r) for r in liked], 'sold': s['n'], 'sum': s['p']}
+    todo = rows(c, '''SELECT id, title, uid, buyer, done_at FROM items i WHERE status=2 AND buyer IS NOT NULL AND (uid=? OR buyer=?) AND done_at>?
+        AND NOT EXISTS(SELECT 1 FROM reviews r WHERE r.item=i.id AND r.author=?) ORDER BY done_at''', me['id'], me['id'], now() - REVIEW_TIME, me['id'])
+    return {'review': [{'id': r['id'], 'title': r['title'], 'name': name_of(c, r['buyer'] if r['uid'] == me['id'] else r['uid']), 'until': r['done_at'] + REVIEW_TIME} for r in todo],
+            'items': [dict(card(r), chats=r['chats'], hidden=r['hide_reason'] if r['hidden'] else None) for r in mine], 'liked': [card(r) for r in liked], 'sold': s['n'], 'sum': s['p']}
 
 
 # ---- 회원 ----
@@ -450,7 +508,10 @@ def api_user(h, c, me, q, uid):
     u = one(c, 'SELECT deleted FROM users WHERE id=?', uid)
     if not u or u['deleted']:
         raise Err(404, '탈퇴했거나 없는 회원입니다.')
-    return dict(person(c, uid), blocked=bool(me and one(c, 'SELECT 1 FROM blocks WHERE uid=? AND other=?', me['id'], uid)), mine=bool(me and me['id'] == uid))
+    m = me['id'] if me else 0
+    v = rows(c, 'SELECT r.*, i.title, i.uid seller ' + REVIEWS + ' ORDER BY r.id DESC LIMIT 50', uid, m, now() - REVIEW_TIME)
+    return dict(person(c, uid), list=[dict({k: r[k] for k in ('id', 'score', 'text', 'created', 'title')}, name=name_of(c, r['author']), mine=r['author'] == m, sold=r['seller'] == uid,
+                                           hidden=r['hide_reason'] if r['hidden'] else None) for r in v], blocked=bool(me and one(c, 'SELECT 1 FROM blocks WHERE uid=? AND other=?', me['id'], uid)), mine=bool(me and me['id'] == uid))
 
 
 def api_profile(h, c, me, b):
@@ -472,25 +533,29 @@ def api_block(h, c, me, b, uid):
     return {}
 
 
-def snap(c, iid):
+def snap(c, iid, rev=None):
     """신고된 뒤 글을 고치거나 지워도 확인할 수 있게 그때의 글을 남깁니다."""
-    r = one(c, 'SELECT title,price,descr FROM items WHERE id=?', iid) if iid else None
+    r = one(c, 'SELECT title,price,descr FROM items WHERE id=?', iid) if iid else one(c, 'SELECT i.title, r.score, r.text descr FROM reviews r JOIN items i ON i.id=r.item WHERE r.id=?', rev) if rev else None
     return json.dumps(dict(r), ensure_ascii=False) if r else ''
 
 
 def api_report(h, c, me, b):
-    iid = None
+    iid = rev = None
     if b.get('item') is not None:
         iid = num(b['item'])
         r = one(c, 'SELECT uid FROM items WHERE id=?', iid)
         other = r['uid'] if r else 0
+    elif b.get('review') is not None:
+        rev = num(b['review'])
+        r = one(c, 'SELECT author FROM reviews WHERE id=?', rev)
+        other = r['author'] if r else 0
     else:
         other = num(b.get('user', ''))
     if other == me['id'] or not one(c, 'SELECT 1 FROM users WHERE id=?', other):
         raise Err(400, '신고할 수 없는 대상입니다.')
     limit(c, 'report:%d' % me['id'], 20, 86400)
-    c.execute('INSERT INTO reports(uid,other,item,reason,text,created,snap) VALUES(?,?,?,?,?,?,?)',
-              (me['id'], other, iid, pick(b, 'reason', REASONS, '신고 이유'), text(b, 'text', '자세한 내용', 2000, 0, True), now(), snap(c, iid)))
+    c.execute('INSERT INTO reports(uid,other,item,reason,text,created,snap,review) VALUES(?,?,?,?,?,?,?,?)',
+              (me['id'], other, iid, pick(b, 'reason', REASONS, '신고 이유'), text(b, 'text', '자세한 내용', 2000, 0, True), now(), snap(c, iid, rev), rev))
     if b.get('block') is True:
         c.execute('INSERT OR IGNORE INTO blocks VALUES(?,?)', (me['id'], other))
     return {}
@@ -502,6 +567,7 @@ def api_export(h, c, me, q):
     return {'회원': {k: me[k] for k in ('email', 'name', 'area', 'langs', 'agreed', 'created')},
             '물건': [dict(r) for r in rows(c, 'SELECT id,title,price,cat,area,descr,status,created FROM items WHERE uid=? AND removed=0', u)],
             '보낸 메시지': [dict(r) for r in rows(c, 'SELECT thread,text,created FROM messages WHERE uid=?', u)],
+            '쓴 후기': [dict(r) for r in rows(c, 'SELECT item,score,text,created FROM reviews WHERE author=?', u)],
             '찜': [r['item'] for r in rows(c, 'SELECT item FROM likes WHERE uid=?', u)],
             '신고': [dict(r) for r in rows(c, 'SELECT reason,text,created FROM reports WHERE uid=?', u)]}
 
@@ -570,11 +636,11 @@ def api_open(h, c, me, b):
 
 def api_threads(h, c, me, q):
     u, out = me['id'], []
-    for t in rows(c, '''SELECT t.*, i.title, i.status, i.removed, %s, m.text last, m.created at,
+    for t in rows(c, '''SELECT t.*, i.title, i.status, i.removed, %s, m.text last, m.sys, m.created at,
         (SELECT count(*) FROM messages x WHERE x.thread=t.id AND x.uid<>? AND x.id>CASE WHEN t.buyer=? THEN t.read_b ELSE t.read_s END) unread
         FROM threads t JOIN items i ON i.id=t.item JOIN messages m ON m.id=(SELECT max(id) FROM messages WHERE thread=t.id)
         WHERE t.buyer=? OR t.seller=? ORDER BY m.id DESC LIMIT 200''' % FIRST, u, u, u, u):
-        out.append({'id': t['id'], 'title': t['title'], 'photo': t['photo'], 'last': t['last'], 'at': t['at'], 'unread': t['unread'],
+        out.append({'id': t['id'], 'title': t['title'], 'photo': t['photo'], 'last': t['last'], 'sys': t['sys'], 'at': t['at'], 'unread': t['unread'],
                     'name': one(c, 'SELECT name FROM users WHERE id=?', other_of(t, me))['name']})
     return {'threads': out}
 
@@ -589,13 +655,13 @@ def api_thread(h, c, me, q, tid):
         with WRITE:
             c.execute('UPDATE threads SET %s=max(%s,?) WHERE id=?' % (k, k), (ms[-1]['id'], tid))
             c.commit()
-    return {'item': dict(card(i), removed=bool(i['removed'])), 'other': person(c, other), 'shut': shut(c, me, other),
+    return {'item': dict(card(i), removed=bool(i['removed'])), 'other': person(c, other), 'shut': shut(c, me, other), 'review': i['buyer'] == t['buyer'] and bool(deal(c, me, i['id'])),
             'meet': {'at': t['meet_at'], 'place': t['meet_place'], 'mine': t['meet_by'] == me['id'], 'ok': bool(t['meet_ok'])} if t['meet_at'] else None,
-            'messages': [{'id': m['id'], 'mine': m['uid'] == me['id'], 'text': m['text'], 'at': m['created']} for m in ms]}
+            'messages': [{'id': m['id'], 'mine': m['uid'] == me['id'], 'text': m['text'], 'sys': m['sys'], 'at': m['created']} for m in ms]}
 
 
-def say(c, me, tid, s):
-    c.execute('INSERT INTO messages(thread,uid,text,created) VALUES(?,?,?,?)', (tid, me['id'], s, now()))
+def say(c, me, tid, s, auto=0):
+    c.execute('INSERT INTO messages(thread,uid,text,created,sys) VALUES(?,?,?,?,?)', (tid, me['id'], s, now(), auto))
 
 
 def api_say(h, c, me, b, tid):
@@ -618,17 +684,17 @@ def api_meet(h, c, me, b, tid):
             raise Err(400, '지난 시간으로는 약속할 수 없습니다.')
         place = text(b, 'place', '만날 곳', 80, 2)
         c.execute('UPDATE threads SET meet_at=?,meet_place=?,meet_by=?,meet_ok=0 WHERE id=?', (at, place, me['id'], tid))
-        say(c, me, tid, '약속을 제안했습니다.')
+        say(c, me, tid, '약속을 제안했습니다.', 1)
     elif do == 'ok':
         # 화면에서 본 내용 그대로일 때만 확정합니다.
         if not t['meet_at'] or t['meet_by'] == me['id'] or t['meet_ok'] or b.get('at') != t['meet_at'] or b.get('place') != t['meet_place']:
             raise Err(409, '약속 내용이 바뀌었습니다. 다시 확인해 주세요.')
         c.execute('UPDATE threads SET meet_ok=1 WHERE id=?', (tid,))
-        say(c, me, tid, '약속을 확정했습니다.')
+        say(c, me, tid, '약속을 확정했습니다.', 1)
     elif do == 'no':
         if t['meet_at']:
             c.execute('UPDATE threads SET meet_at=NULL,meet_place=NULL,meet_by=NULL,meet_ok=0 WHERE id=?', (tid,))
-            say(c, me, tid, '약속을 취소했습니다.')
+            say(c, me, tid, '약속을 취소했습니다.', 1)
     else:
         raise Err(400, '다시 시도해 주세요.')
     return {}
@@ -636,18 +702,22 @@ def api_meet(h, c, me, b, tid):
 
 # ---- 이의 제기와 처리 결과 ----
 def api_appeal(h, c, me, b):
-    iid = None
-    if b.get('item') is not None:
+    iid = rev = None
+    if b.get('review') is not None:
+        rev = num(b['review'])
+        if not one(c, 'SELECT 1 FROM reviews WHERE id=? AND author=? AND hidden=1', rev, me['id']):
+            raise Err(400, '숨겨진 내 후기에만 이의를 낼 수 있습니다.')
+    elif b.get('item') is not None:
         iid = num(b['item'])
         if not one(c, 'SELECT 1 FROM items WHERE id=? AND uid=? AND hidden=1 AND removed=0', iid, me['id']):
             raise Err(400, '숨겨진 내 물건에만 이의를 낼 수 있습니다.')
     elif me['banned'] <= now():
         raise Err(400, '이용이 정지된 상태가 아닙니다.')
-    if one(c, 'SELECT 1 FROM reports WHERE uid=? AND other=uid AND done=0 AND item IS ?', me['id'], iid):
+    if one(c, 'SELECT 1 FROM reports WHERE uid=? AND other=uid AND done=0 AND item IS ? AND review IS ?', me['id'], iid, rev):
         raise Err(400, '이미 보낸 이의를 확인하고 있습니다.')
     limit(c, 'appeal:%d' % me['id'], 5, 86400)
-    c.execute('INSERT INTO reports(uid,other,item,reason,text,created,snap) VALUES(?,?,?,?,?,?,?)',
-              (me['id'], me['id'], iid, '이의 제기', text(b, 'text', '이유', 2000, 5, True), now(), snap(c, iid)))
+    c.execute('INSERT INTO reports(uid,other,item,reason,text,created,snap,review) VALUES(?,?,?,?,?,?,?,?)',
+              (me['id'], me['id'], iid, '이의 제기', text(b, 'text', '이유', 2000, 5, True), now(), snap(c, iid, rev), rev))
     return {}
 
 
@@ -681,6 +751,12 @@ def set_ban(c, me, uid, days, reason, rid=None):
     note(c, me, '정지 해제' if not days else '기한 없이 정지' if days < 0 else '%d일 정지' % days, uid, None, rid, reason)
 
 
+def hide_review(c, me, rev, on, reason, rid=None):
+    r = one(c, 'SELECT author, item FROM reviews WHERE id=?', rev)
+    c.execute('UPDATE reviews SET hidden=?, hide_reason=? WHERE id=?', (int(on), reason if on else '', rev))
+    note(c, me, '후기 숨김' if on else '후기 숨김 해제', r['author'], r['item'], rid, reason)
+
+
 def days_of(b):
     v = b.get('days', 0)
     if isinstance(v, bool) or v not in (0, 7, 30, -1):
@@ -696,7 +772,7 @@ def name_of(c, uid):
 def adm_reports(h, c, me, q):
     done = 1 if q.get('done') else 0
     r = rows(c, 'SELECT r.*, i.title FROM reports r LEFT JOIN items i ON i.id=r.item WHERE r.done=? ORDER BY r.id %s LIMIT 200' % ('DESC' if done else ''), done)
-    return {'reports': [{'id': x['id'], 'reason': x['reason'], 'at': x['created'], 'title': x['title'], 'name': name_of(c, x['other']), 'appeal': x['uid'] == x['other'], 'result': x['result']} for x in r]}
+    return {'reports': [{'id': x['id'], 'reason': x['reason'], 'at': x['created'], 'title': x['title'], 'name': name_of(c, x['other']), 'appeal': x['uid'] == x['other'], 'review': bool(x['review']), 'result': x['result']} for x in r]}
 
 
 def report_of(c, rid):
@@ -706,15 +782,16 @@ def report_of(c, rid):
     return r
 
 
-SAME = 'done=0 AND uid<>other AND id<>? AND other=? AND item IS ?'
+SAME = 'done=0 AND uid<>other AND id<>? AND other=? AND item IS ? AND review IS ?'
 
 
 def adm_report(h, c, me, q, rid):
     r = report_of(c, rid)
     i = one(c, 'SELECT hidden, hide_reason, removed FROM items WHERE id=?', r['item']) if r['item'] else None
-    return {'id': rid, 'reason': r['reason'], 'text': r['text'], 'at': r['created'], 'done': bool(r['done']), 'result': r['result'], 'answer': r['answer'], 'appeal': r['uid'] == r['other'],
+    v = one(c, 'SELECT hidden FROM reviews WHERE id=?', r['review']) if r['review'] else None
+    return {'review': dict(v) if v else None, 'id': rid, 'reason': r['reason'], 'text': r['text'], 'at': r['created'], 'done': bool(r['done']), 'result': r['result'], 'answer': r['answer'], 'appeal': r['uid'] == r['other'],
             'snap': json.loads(r['snap']) if r['snap'] else None, 'item': dict(i, id=r['item']) if i else None, 'from': {'id': r['uid'], 'name': name_of(c, r['uid'])}, 'about': adm_person(c, r['other']),
-            'same': one(c, 'SELECT count(*) n FROM reports WHERE ' + SAME, rid, r['other'], r['item'])['n'],
+            'same': one(c, 'SELECT count(*) n FROM reports WHERE ' + SAME, rid, r['other'], r['item'], r['review'])['n'],
             'talked': r['uid'] != r['other'] and bool(one(c, 'SELECT 1 FROM threads t JOIN messages m ON m.thread=t.id WHERE (buyer=? AND seller=?) OR (buyer=? AND seller=?)', r['uid'], r['other'], r['other'], r['uid']))}
 
 
@@ -739,20 +816,28 @@ def adm_resolve(h, c, me, b, rid):
     if r['uid'] == r['other']:
         answer, undo = text(b, 'reason', '답변', 500, 5, True), b.get('undo') is True
         if undo:
-            set_hidden(c, me, r['item'], False, answer, rid) if r['item'] else set_ban(c, me, r['other'], 0, answer, rid)
+            if r['review']:
+                hide_review(c, me, r['review'], False, answer, rid)
+            elif r['item']:
+                set_hidden(c, me, r['item'], False, answer, rid)
+            else:
+                set_ban(c, me, r['other'], 0, answer, rid)
         result = '조치를 풀었습니다' if undo else '조치를 유지했습니다'
     else:
         hide, days = b.get('hide') is True, days_of(b)
         reason = text(b, 'reason', '회원에게 보일 이유', 500, 5, True) if hide or days else ''
         if hide:
-            if not r['item']:
+            if r['review']:
+                hide_review(c, me, r['review'], True, reason, rid)
+            elif r['item']:
+                set_hidden(c, me, r['item'], True, reason, rid)
+            else:
                 raise Err(400, '숨길 글이 없는 신고입니다.')
-            set_hidden(c, me, r['item'], True, reason, rid)
         if days:
             set_ban(c, me, r['other'], days, reason, rid)
         result = ', '.join(x for x in ('글 숨김' if hide else '', '' if not days else '기한 없이 정지' if days < 0 else '%d일 정지' % days) if x) or '조치하지 않음'
         if b.get('same') is True:
-            c.execute('UPDATE reports SET done=1, result=? WHERE ' + SAME, (result, rid, r['other'], r['item']))
+            c.execute('UPDATE reports SET done=1, result=? WHERE ' + SAME, (result, rid, r['other'], r['item'], r['review']))
     c.execute('UPDATE reports SET done=1, result=?, answer=? WHERE id=?', (result, answer, rid))
     note(c, me, '신고 처리: ' + result, r['other'], r['item'], rid)
     return {}
@@ -777,7 +862,7 @@ def adm_person(c, uid):
         raise Err(404, '없는 회원입니다.')
     return {'id': uid, 'name': u['name'], 'email': u['email'], 'area': u['area'], 'since': u['created'], 'gone': bool(u['deleted']), 'admin': bool(u['admin']),
             'ban': {'until': u['banned'], 'forever': u['banned'] >= FOREVER, 'reason': u['ban_reason']} if u['banned'] > now() else None,
-            'reported': one(c, 'SELECT count(*) n FROM reports WHERE other=? AND uid<>other', uid)['n'], 'hits': one(c, "SELECT count(*) n FROM log WHERE other=? AND (what='글 숨김' OR what LIKE '%정지')", uid)['n']}
+            'reported': one(c, 'SELECT count(*) n FROM reports WHERE other=? AND uid<>other', uid)['n'], 'hits': one(c, "SELECT count(*) n FROM log WHERE other=? AND (what IN ('글 숨김', '후기 숨김') OR what LIKE '%정지')", uid)['n']}
 
 
 def adm_users(h, c, me, q):
@@ -802,6 +887,7 @@ ROUTES = [(m, re.compile('^' + p + '$', re.ASCII), f, a) for m, p, f, a in [
     ('GET', '/api/me', api_me, 0), ('POST', '/api/code', api_code, 0), ('POST', '/api/login', api_login, 0), ('POST', '/api/join', api_join, 0),
     ('POST', '/api/logout', api_logout, 1), ('GET', '/api/items', api_items, 0), ('POST', '/api/items', api_post, 1),
     ('GET', r'/api/items/(\d{1,15})', api_item, 0), ('POST', r'/api/items/(\d{1,15})', api_edit, 1), ('POST', r'/api/items/(\d{1,15})/status', api_status, 1),
+    ('GET', r'/api/items/(\d{1,15})/partners', api_partners, 1), ('GET', r'/api/items/(\d{1,15})/review', api_deal, 1), ('POST', r'/api/items/(\d{1,15})/review', api_review, 1),
     ('POST', r'/api/items/(\d{1,15})/delete', api_delete, 1), ('POST', r'/api/items/(\d{1,15})/like', api_like, 1), ('POST', '/api/photos', api_photo, 1),
     ('GET', '/api/mine', api_mine, 1), ('GET', r'/api/users/(\d{1,15})', api_user, 0), ('POST', r'/api/users/(\d{1,15})/block', api_block, 1),
     ('GET', '/api/blocks', api_blocks, 1), ('POST', '/api/profile', api_profile, 1), ('POST', '/api/report', api_report, 1),

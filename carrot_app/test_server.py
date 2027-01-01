@@ -3,6 +3,7 @@
 import http.client
 import json
 import os
+import re
 import shutil
 import sqlite3
 import sys
@@ -358,6 +359,96 @@ class T(unittest.TestCase):
         finally:
             server.DATA = keep
             shutil.rmtree(d, ignore_errors=True)
+
+    def deal(self):
+        a, b = self.user('판매'), self.user('구매')
+        i = a.item(title='후기 물건')[1]['id']
+        t = b.post('threads', {'item': i})[1]['id']
+        return a, b, i, t
+
+    def reviews(self, who, uid):
+        return [r['text'] for r in who.get('users/%d' % uid)[1]['list']]
+
+    def test_reviews(self):
+        a, b, i, t = self.deal()
+        x, aid, bid = self.user(), self.uid(a), self.uid(b)
+        done = lambda **d: a.post('items/%d/status' % i, dict(d, status=2))[0]
+        self.assertEqual(done(buyer=bid), 400, '말을 걸지 않은 사람은 고를 수 없다')
+        b.post('threads/%d/messages' % t, {'text': '살게요'})
+        self.assertEqual(done(buyer=self.uid(x)), 400)
+        self.assertEqual(b.get('items/%d/partners' % i)[0], 403)
+        self.assertEqual(b.post('items/%d/review' % i, {'score': 3})[0], 400, '거래 전에는 쓸 수 없다')
+        self.assertEqual(done(buyer=bid), 200)
+        self.assertTrue(b.get('threads/%d' % t)[1]['review'])
+        self.assertEqual(b.get('threads/%d' % t)[1]['messages'][-1]['sys'], 1)
+        self.assertEqual([r['id'] for r in b.get('mine')[1]['review']], [i])
+        self.assertEqual(x.post('items/%d/review' % i, {'score': 1})[0], 400)
+        for bad in ({'score': 4}, {'score': True}, {}, {'score': 3, 'text': '가' * 501}):
+            self.assertEqual(b.post('items/%d/review' % i, bad)[0], 400, bad)
+        self.assertEqual(b.post('items/%d/review' % i, {'score': 3, 'text': '친절해요'})[0], 200)
+        self.assertEqual(b.post('items/%d/review' % i, {'score': 1})[0], 400, '한 번만 쓴다')
+        self.assertEqual(self.reviews(a, aid), [], '상대가 쓰기 전에는 보이지 않는다')
+        self.assertEqual(self.reviews(b, aid), ['친절해요'])
+        self.assertEqual(a.post('items/%d/status' % i, {'status': 0})[0], 400)
+        self.assertEqual(a.post('items/%d/review' % i, {'score': 2, 'text': '보통'})[0], 200)
+        self.assertEqual((self.reviews(x, aid), self.reviews(x, bid)), (['친절해요'], ['보통']))
+        self.assertEqual([x.get('users/%d' % aid)[1][k] for k in ('reviews', 'good')], [1, 1])
+        a.post('items/%d/delete' % i, {})
+        self.assertEqual(self.reviews(x, aid), ['친절해요'], '글을 지워도 후기는 남는다')
+
+    def test_review_time(self):
+        a, b, i, t = self.deal()
+        b.post('threads/%d/messages' % t, {'text': '살게요'})
+        a.post('items/%d/status' % i, {'status': 2, 'buyer': self.uid(b)})
+        b.post('items/%d/review' % i, {'score': 1, 'text': '늦었어요'})
+        self.sql('UPDATE items SET done_at=done_at-? WHERE id=?', server.REVIEW_TIME + 5, i)
+        self.assertEqual(self.reviews(self.guest(), self.uid(a)), ['늦었어요'])
+        self.assertEqual(a.post('items/%d/review' % i, {'score': 1})[0], 400, '기간이 지나면 쓸 수 없다')
+        self.assertEqual(a.get('mine')[1]['review'], [])
+
+    def test_review_report(self):
+        a, b, i, t = self.deal()
+        m, aid = self.admin(), self.uid(a)
+        b.post('threads/%d/messages' % t, {'text': '살게요'})
+        a.post('items/%d/status' % i, {'status': 2, 'buyer': self.uid(b)})
+        for u, s in ((b, '나쁜 말'), (a, '좋아요')):
+            u.post('items/%d/review' % i, {'score': 1, 'text': s})
+        rev = a.get('users/%d' % aid)[1]['list'][0]['id']
+        self.assertEqual(b.post('report', {'review': rev, 'reason': server.REASONS[3]})[0], 400)
+        self.assertEqual(a.post('report', {'review': rev, 'reason': server.REASONS[3]})[0], 200)
+        rid = [r for r in m.get('admin/reports')[1]['reports'] if r['review']][-1]['id']
+        self.assertEqual(m.get('admin/reports/%d' % rid)[1]['snap']['descr'], '나쁜 말')
+        self.assertEqual(m.post('admin/reports/%d/resolve' % rid, {'hide': True, 'reason': '욕설이 있습니다'})[0], 200)
+        self.assertEqual(self.reviews(a, aid), [])
+        self.assertEqual(a.get('users/%d' % aid)[1]['reviews'], 0)
+        self.assertEqual(b.get('users/%d' % aid)[1]['list'][0]['hidden'], '욕설이 있습니다')
+        self.assertEqual(b.post('appeal', {'review': rev, 'text': '욕설이 아닙니다'})[0], 200)
+        ap = [r for r in m.get('admin/reports')[1]['reports'] if r['appeal'] and r['review']][-1]['id']
+        self.assertEqual(m.post('admin/reports/%d/resolve' % ap, {'undo': True, 'reason': '다시 확인했습니다'})[0], 200)
+        self.assertEqual(self.reviews(a, aid), ['나쁜 말'])
+
+    def test_japanese(self):
+        """회원이 보는 문장에 모두 일본어가 있는지 본다."""
+        here = os.path.dirname(os.path.abspath(server.__file__))
+
+        def read(f):
+            with open(os.path.join(here, f), encoding='utf-8') as x:
+                return x.read()
+        ja = json.loads(read('static/ja.js').split('window.JA = ')[1].rstrip(';\n'))
+        js = read('static/app.js')
+        member = js[:js.index('// 운영자\n')] + js[js.index('const ROUTES = ['):]
+        need = set(re.findall(r"\bT\('((?:[^'\\\\]|\\\\.)*)'", member)) | set(server.CATS + server.REASONS) | {a for a in server.AREAS if not re.match(r'파리 \d+구$', a)}
+        src = read('server.py')
+        src_member = src[:src.index('# ---- 운영자 ----')] + src[src.index('# 정지된 회원도'):]
+        need |= {m for m in re.findall(r"(?:Err\(\d+, |return )'([^'%]*[가-힣][^'%]*)'\)?\n", src_member)}
+        need |= {m for m in re.findall(r"say\(.*?'([^']+)', 1\)", src)}
+        self.assertGreater(len(need), 230)
+        self.assertEqual(sorted(k for k in need if k not in ja), [])
+        for k, v in ja.items():
+            self.assertEqual(sorted(re.findall(r'\{\d\}', k)), sorted(re.findall(r'\{\d\}', v)), k)
+            self.assertNotRegex(v, '[가-힣]', k)
+        left = [l.strip()[:80] for l in member.split('\n') if not re.match(r'\s*(//|const RULES|\[/\^)', l) and re.search("'[^']*[가-힣]", re.sub(r"/\*.*?\*/|\bT\([^()]*?'(?:[^'])*'(?: : '[^']*')?|/\^파리.*?/", '', l)) and '한국어' not in l and '탈퇴한 회원' not in l]
+        self.assertEqual(left, [], '번역을 거치지 않는 문장')
 
     def test_web_safety(self):
         u = self.user()
